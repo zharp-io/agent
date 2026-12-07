@@ -56,6 +56,10 @@ func (e *zharpMetricsExporter) Start(_ context.Context, _ component.Host) error 
 	e.cancel = cancel
 	if e.cfg.Database == "" {
 		go e.heartbeatLoop(ctx)
+		// Checks Zharp asks this host to run inside its network; not from a short-lived sidecar.
+		if e.cfg.Kind != "sidecar" {
+			go newCheckRunner(e.cfg, e.logger, e.hostname).loop(ctx)
+		}
 	}
 	return nil
 }
