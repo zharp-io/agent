@@ -146,3 +146,16 @@ func TestRunnerFetchesRunsAndReports(t *testing.T) {
 		t.Fatalf("next run too soon: %v", time.Until(at))
 	}
 }
+
+func TestParseReplies(t *testing.T) {
+	linux := "64 bytes from 10.0.4.21: icmp_seq=1 ttl=64 time=0.812 ms\n64 bytes from 10.0.4.21: icmp_seq=3 ttl=64 time=0.9 ms\n"
+	got := parseReplies(linux, 3)
+	if len(got) != 3 || got[0]["ms"] != 0.812 || got[0]["ttl"] != 64 || got[1]["lost"] != true || got[2]["seq"] != 3 {
+		t.Fatalf("linux: %v", got)
+	}
+	win := "Reply from 1.1.1.1: bytes=32 time=12ms TTL=117\r\nRequest timed out.\r\nReply from 1.1.1.1: bytes=32 time<1ms TTL=117\r\n    Packets: Sent = 3, Received = 2, Lost = 1 (33% loss),\r\n"
+	got = parseReplies(win, 3)
+	if len(got) != 3 || got[0]["bytes"] != 32 || got[1]["lost"] != true || got[2]["ms"] != 1.0 {
+		t.Fatalf("windows: %v", got)
+	}
+}

@@ -35,7 +35,7 @@ func runPing(ctx context.Context, s pingSpec, timeout time.Duration) checkResult
 		}
 		return down(msg)
 	}
-	data := map[string]any{"packetsSent": stats.sent, "packetLoss": stats.loss}
+	data := map[string]any{"packetsSent": stats.sent, "packetLoss": stats.loss, "replies": parseReplies(string(out), stats.sent)}
 	if stats.received == 0 {
 		return checkResult{Status: "DOWN", Message: fmt.Sprintf("No replies from %s (%d sent)", s.Host, stats.sent), Data: data}
 	}
@@ -125,6 +125,84 @@ func parsePing(out string) (pingStats, bool) {
 	return s, s.sent > 0
 }
 
+var (
+	unixReply = regexp.MustCompile(`(?i)(\d+) bytes from .*?icmp_seq=(\d+) (?:ttl|hlim)=(\d+) time=([\d.]+) ?ms`)
+	winReply  = regexp.MustCompile(`(?i)Reply from \S+?: (?:bytes=(\d+) )?time[=<]([\d.]+) ?ms(?: TTL=(\d+))?`)
+	winLost   = regexp.MustCompile(`(?i)Request timed out|Destination (?:host|net) unreachable|General failure|TTL expired`)
+)
+
+// parseReplies lists each packet's reply (bytes, ttl, time) or that it was lost, the same
+// shape the server's own ping sends (zharp-backend ping-replies.ts), for the "Last pings" table.
+func parseReplies(out string, sent int) []map[string]any {
+	const max = 10
+	var got []map[string]any
+	windows := false
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if m := unixReply.FindStringSubmatch(line); m != nil {
+			got = append(got, reply(atoi(m[2]), m[1], m[3], m[4]))
+		} else if m := winReply.FindStringSubmatch(line); m != nil {
+			windows = true
+			got = append(got, reply(len(got)+1, m[1], m[3], m[2]))
+		} else if winLost.MatchString(line) && !strings.Contains(line, "Packets:") {
+			windows = true
+			got = append(got, map[string]any{"seq": len(got) + 1, "lost": true})
+		}
+	}
+	if windows {
+		return capReplies(got, max)
+	}
+	count := sent
+	if len(got) > count {
+		count = len(got)
+	}
+	if count > max {
+		count = max
+	}
+	base, bySeq := 1, map[int]map[string]any{}
+	for _, r := range got {
+		if r["seq"].(int) == 0 {
+			base = 0
+		}
+		bySeq[r["seq"].(int)] = r
+	}
+	for _, r := range got {
+		if r["seq"].(int)-base >= count {
+			return capReplies(got, max)
+		}
+	}
+	list := make([]map[string]any, 0, count)
+	for i := 0; i < count; i++ {
+		if r, ok := bySeq[base+i]; ok {
+			list = append(list, r)
+		} else {
+			list = append(list, map[string]any{"seq": base + i, "lost": true})
+		}
+	}
+	return list
+}
+
+func reply(seq int, bytes, ttl, ms string) map[string]any {
+	r := map[string]any{"seq": seq, "bytes": nil, "ttl": nil}
+	if bytes != "" {
+		r["bytes"] = atoi(bytes)
+	}
+	if ttl != "" {
+		r["ttl"] = atoi(ttl)
+	}
+	r["ms"], _ = strconv.ParseFloat(ms, 64)
+	return r
+}
+
+func capReplies(r []map[string]any, n int) []map[string]any {
+	if len(r) > n {
+		return r[:n]
+	}
+	return r
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
+
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return lines[len(lines)-1]
@@ -161,16 +239,36 @@ func runPort(ctx context.Context, s portSpec, timeout time.Duration) checkResult
 }
 
 func tcpPort(ctx context.Context, s portSpec, timeout time.Duration) checkResult {
+	timings := map[string]any{}
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	ips := []string{s.Host}
+	if net.ParseIP(s.Host) == nil {
+		// Resolve first, so the page can show how long the lookup took apart from the connect.
+		t := time.Now()
+		found, err := net.DefaultResolver.LookupHost(ctx, s.Host)
+		if err != nil || len(found) == 0 {
+			return checkResult{Status: "DOWN", Message: "Couldn't resolve " + s.Host, Data: map[string]any{"transport": "tcp", "state": "unresolved"}}
+		}
+		timings["dns"] = ms(time.Since(t))
+		ips = found
+	}
 	start := time.Now()
 	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	var conn net.Conn
+	var err error
+	// Each address in turn, as dialing the name would.
+	for _, ip := range ips {
+		if conn, err = d.DialContext(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(s.Port))); err == nil {
+			break
+		}
+	}
 	if err != nil {
-		return checkResult{Status: "DOWN", Message: dialMessage(addr, err), Data: map[string]any{"transport": "tcp", "state": dialState(err)}}
+		return checkResult{Status: "DOWN", Message: dialMessage(addr, err), Data: map[string]any{"transport": "tcp", "state": dialState(err), "timings": timings}}
 	}
 	defer conn.Close()
-	connectMs := float64(time.Since(start).Microseconds()) / 1000
-	data := map[string]any{"transport": "tcp", "state": "open"}
+	connectMs := ms(time.Since(start))
+	timings["connect"] = connectMs
+	data := map[string]any{"transport": "tcp", "state": "open", "timings": timings}
 	if host, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
 		data["resolvedIp"] = host
 	}
@@ -179,12 +277,20 @@ func tcpPort(ctx context.Context, s portSpec, timeout time.Duration) checkResult
 	if s.TLS == "always" || (s.TLS != "never" && tlsPorts[s.Port]) {
 		tc := tls.Client(conn, &tls.Config{ServerName: s.Host, InsecureSkipVerify: true})
 		_ = tc.SetDeadline(time.Now().Add(timeout))
+		t := time.Now()
 		if err := tc.HandshakeContext(ctx); err != nil {
 			data["state"] = "tls_error"
 			return checkResult{Status: "DOWN", Message: "TLS handshake failed: " + err.Error(), Data: data}
 		}
+		timings["tls"] = ms(time.Since(t))
 		st := tc.ConnectionState()
-		data["tls"] = map[string]any{"protocol": tlsVersionName(st.Version), "authorized": verified(st, s.Host)}
+		info := map[string]any{"protocol": tlsVersionName(st.Version), "authorized": verified(st, s.Host)}
+		if len(st.PeerCertificates) > 0 {
+			leaf := st.PeerCertificates[0]
+			info["subject"] = leaf.Subject.CommonName
+			info["validTo"] = leaf.NotAfter.UTC().Format(time.RFC3339)
+		}
+		data["tls"] = info
 		stream = tc
 	}
 
@@ -245,6 +351,8 @@ func udpPort(ctx context.Context, s portSpec, timeout time.Duration) checkResult
 		return up(ms, map[string]any{"transport": "udp", "state": "sent"})
 	}
 }
+
+func ms(d time.Duration) float64 { return math.Round(float64(d.Microseconds())/10) / 100 }
 
 func dialState(err error) string {
 	var ne net.Error
