@@ -139,6 +139,11 @@ func postgresStats(ctx context.Context, db *sql.DB, data map[string]any) {
 	if db.QueryRowContext(ctx, "SELECT CASE WHEN pg_is_in_recovery() THEN EXTRACT(EPOCH FROM now() - pg_last_xact_replay_timestamp()) END").Scan(&lag) == nil && lag.Valid {
 		data["replicationLag"] = lag.Float64
 	}
+	// Read-only: a standby, or writes switched off for every session.
+	var ro bool
+	if db.QueryRowContext(ctx, "SELECT pg_is_in_recovery() OR current_setting('default_transaction_read_only') = 'on'").Scan(&ro) == nil {
+		data["readOnly"] = ro
+	}
 }
 
 func mysqlStats(ctx context.Context, db *sql.DB, data map[string]any) {
@@ -166,6 +171,12 @@ func mysqlStats(ctx context.Context, db *sql.DB, data map[string]any) {
 			}
 		}
 		break
+	}
+	// Read-only: read_only or super_read_only (MariaDB has only the first).
+	var ro int
+	if db.QueryRowContext(ctx, "SELECT @@global.read_only OR @@global.super_read_only").Scan(&ro) == nil ||
+		db.QueryRowContext(ctx, "SELECT @@global.read_only").Scan(&ro) == nil {
+		data["readOnly"] = ro != 0
 	}
 }
 
@@ -230,8 +241,12 @@ func redisCheck(ctx context.Context, s dbSpec, timeout time.Duration) checkResul
 		}
 	}
 	latency := float64(time.Since(start).Microseconds()) / 1000
-	if info, err := client.Info(ctx, "server", "clients").Result(); err == nil {
+	if info, err := client.Info(ctx, "server", "clients", "replication").Result(); err == nil {
 		fields := infoFields(info)
+		// A replica takes no writes.
+		if role := strings.TrimSpace(fields["role"]); role != "" {
+			data["readOnly"] = role == "slave" || role == "replica"
+		}
 		if v := fields["redis_version"]; v != "" {
 			data["version"] = "Redis " + v
 		}
@@ -279,6 +294,13 @@ func mongoCheck(ctx context.Context, s dbSpec, timeout time.Duration) checkResul
 			cur, avail := toInt(c["current"]), toInt(c["available"])
 			connections(data, cur, cur+avail)
 		}
+	}
+	// Read-only: a replica set member that isn't the writable primary.
+	var hello bson.M
+	if client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello) == nil {
+		_, inSet := hello["setName"]
+		writable, _ := hello["isWritablePrimary"].(bool)
+		data["readOnly"] = inSet && !writable
 	}
 	return up(latency, data)
 }

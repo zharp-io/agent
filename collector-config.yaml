@@ -113,6 +113,9 @@ exporters:
   zharp:
     api_key: "${env:ZHARP_API_KEY}"
     endpoint: "${env:ZHARP_ENDPOINT:-https://api.zharp.io/api/v1}"
+    # The public key action requests must be signed with. Empty = the one built into the agent
+    # (Zharp Cloud). Self-hosted Zharp and local development set their own: it replaces it.
+    actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
   # Host metrics, and applications' traces and logs, to Zharp's OTLP ingest (<API>/otlp) with
   # the same key. Batches are gzipped, queued and retried while Zharp is unreachable.
   otlp_http/zharp:

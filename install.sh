@@ -10,6 +10,10 @@
 # On a server where the collector is already set up (its config exists) it updates instead: the
 # binary is replaced and `zharp-collector update --apply` adds what the new version detects,
 # keeping the config, API key and everything already collected. --api-key is not needed then.
+#
+# ZHARP_ACTIONS=1 (or --actions) also lets people run actions on this server from Zharp (restart
+# a container or a service, block IPs, isolate the server...): `zharp-collector actions enable` runs after
+# setup. Linux only; off by default. Turn it off later: sudo zharp-collector actions disable
 set -euo pipefail
 
 REPO="zharp-io/agent"
@@ -20,6 +24,7 @@ API_KEY="${ZHARP_API_KEY:-}"
 ENDPOINT="${ZHARP_ENDPOINT:-}"
 NO_APP_LOGS="${ZHARP_NO_APP_LOGS:-}"
 NO_OTLP="${ZHARP_NO_OTLP:-}"
+ACTIONS="${ZHARP_ACTIONS:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --api-key|--token) API_KEY="$2"; shift 2 ;;
@@ -27,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --version) ZHARP_VERSION="$2"; shift 2 ;;
     --no-app-logs) NO_APP_LOGS=1; shift ;;
     --no-otlp) NO_OTLP=1; shift ;;
+    --actions) ACTIONS=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -103,6 +109,33 @@ install -m 755 "$NEW_BIN" "$INSTALL_DIR/.zharp-collector.new"
 mv -f "$INSTALL_DIR/.zharp-collector.new" "$INSTALL_DIR/zharp-collector"
 echo "  Installed → $INSTALL_DIR/zharp-collector"
 
+# Custom actions run as zharp-actions unless /etc/zharp/actions.yaml says otherwise: a system
+# user with no login shell, no home directory and no groups but its own, so a custom action has
+# no privileges at all (not even the agent's Docker access). `actions enable` makes it too.
+create_actions_user() {
+  id zharp-actions >/dev/null 2>&1 && return 0
+  local shell=/usr/sbin/nologin
+  [[ -x "$shell" ]] || shell=/sbin/nologin
+  useradd --system --no-create-home --home-dir /nonexistent --shell "$shell" zharp-actions || \
+    echo "  Couldn't create the zharp-actions user; custom actions need it (actions enable tries again)." >&2
+}
+
+# Actions are allowed only when asked for, on Linux, as root, once the service exists.
+enable_actions() {
+  case "$ACTIONS" in 1|true|yes|on) ;; *) return 0 ;; esac
+  if [[ "$OS" != "linux" ]]; then
+    echo "  ZHARP_ACTIONS: actions run on Linux servers only for now; skipped." >&2
+    return 0
+  fi
+  if [[ "$(id -u)" != "0" ]]; then
+    echo "  ZHARP_ACTIONS: needs root. Run: sudo $INSTALL_DIR/zharp-collector actions enable" >&2
+    return 0
+  fi
+  create_actions_user
+  "$INSTALL_DIR/zharp-collector" actions enable || \
+    echo "  Actions were not enabled. Try again: sudo $INSTALL_DIR/zharp-collector actions enable" >&2
+}
+
 # ── existing install: update it ───────────────────────────────────────────────
 if [[ -n "$EXISTING" ]]; then
   echo
@@ -119,6 +152,7 @@ if [[ -n "$EXISTING" ]]; then
     fi
     exit 1
   fi
+  enable_actions
   exit 0
 fi
 
@@ -132,8 +166,15 @@ if [[ -n "$API_KEY" ]]; then
   [[ -n "$ENDPOINT" ]] && ARGS+=(--endpoint "$ENDPOINT")
   case "$NO_APP_LOGS" in 1|true|yes|on) ARGS+=(--no-app-logs) ;; esac
   case "$NO_OTLP" in 1|true|yes|on) ARGS+=(--no-otlp) ;; esac
-  exec "$INSTALL_DIR/zharp-collector" "${ARGS[@]}"
+  "$INSTALL_DIR/zharp-collector" "${ARGS[@]}"
+  enable_actions
+  exit 0
 fi
+
+# Binary only (no API key): actions can't be enabled before the service is set up.
+case "$ACTIONS" in 1|true|yes|on)
+  echo "  ZHARP_ACTIONS: after setup, run: sudo zharp-collector actions enable" ;;
+esac
 
 # ── done ──────────────────────────────────────────────────────────────────────
 echo

@@ -121,6 +121,7 @@ func (e *zharpMetricsExporter) ConsumeMetrics(ctx context.Context, md pmetric.Me
 		return nil
 	}
 	stampDatabase(points, e.cfg.Database)
+	mongoVersionCache.stamp(points, time.Now())
 	for i := 0; i < len(points); i += e.cfg.BatchSize {
 		end := i + e.cfg.BatchSize
 		if end > len(points) {

@@ -71,6 +71,9 @@ func handleSubcommand() bool {
 	case "uninstall":
 		cliUninstall()
 		return true
+	case "actions":
+		cliActions()
+		return true
 	case "help", "--help", "-h":
 		cliHelp()
 		return true
@@ -99,6 +102,8 @@ func cliHelp() {
 	fmt.Println("    status               Show service status")
 	fmt.Println("    logs                 Tail service logs")
 	fmt.Println("    uninstall            Remove service and config")
+	fmt.Println("    actions enable|disable|status")
+	fmt.Println("                         Let people run actions on this server from Zharp (Linux)")
 	fmt.Println("    sidecar              Run as a serverless sidecar, configured from env (sidecar --help)")
 	fmt.Println("    health               Exit 0 if the running collector's health check is OK")
 	fmt.Println()

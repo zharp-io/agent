@@ -37,6 +37,26 @@ type Config struct {
 	// is stamped on every point as DatabaseAttribute, and the instance sends no heartbeat —
 	// the main exporter already does.
 	Database string `mapstructure:"database"`
+
+	// ActionsFile is where custom actions are read from. Empty means /etc/zharp/actions.yaml.
+	// Root actions always come from /etc/zharp/actions.yaml whatever this says.
+	ActionsFile string `mapstructure:"actions_file"`
+
+	// ActionsPublicKey is the Ed25519 public key (raw 32 bytes, base64; several separated by
+	// commas) that action requests must be signed with. Empty means the key built into this
+	// agent (Zharp Cloud's). Set it only for self-hosted Zharp or local development: it replaces
+	// the built-in key. See zharp-backend-data/docs/actions-approvals.md, "Signing".
+	ActionsPublicKey string `mapstructure:"actions_public_key"`
+
+	// ActionsStateFile and ActionsLogFile move the actions state (request ids seen, workspace,
+	// rotated keys) and the local actions log. Empty means /var/lib/zharp-collector/actions-state.json
+	// and /var/log/zharp/actions.log on Linux.
+	ActionsStateFile string `mapstructure:"actions_state_file"`
+	ActionsLogFile   string `mapstructure:"actions_log_file"`
+
+	// ActionsKeyFile is where this server's own actions key pair is kept (the private key, mode
+	// 0600). Empty means /var/lib/zharp-collector/actions-key on Linux. It signs every result.
+	ActionsKeyFile string `mapstructure:"actions_key_file"`
 }
 
 // DatabaseAttribute is the attribute the backend reads to tell databases of one engine apart.

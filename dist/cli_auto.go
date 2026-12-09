@@ -169,6 +169,8 @@ func mysqlReceiversNamed(host, port, user, name string) (receivers, block string
         enabled: true
       mysql.max_used_connections:
         enabled: true
+      mysql.query.slow.count:
+        enabled: true
   %[6]s:
     driver: mysql
     datasource: "%[3]s:${env:%[5]s}@tcp(%[1]s:%[2]s)/"
@@ -180,7 +182,7 @@ func mysqlReceiversNamed(host, port, user, name string) (receivers, block string
             value_column: max_connections
             data_type: gauge
             value_type: int
-`, host, port, user, id, env, query)
+%[7]s`, host, port, user, id, env, query, mysqlExtraQueries)
 	return id + ", " + query, block
 }
 

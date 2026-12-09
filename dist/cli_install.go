@@ -369,6 +369,9 @@ func finishInstall(yaml string, envVars map[string]string, hasDocker bool, inven
 	if note := ensureInspectHelper(binaryPath); note != "" {
 		uiDimMsg(note)
 	}
+	if note := ensureChecksSample(); note != "" {
+		uiDimMsg(note)
+	}
 
 	// Done.
 	fmt.Println()
@@ -501,18 +504,7 @@ func configureService(svcType string) (receiver, block string, logSources []LogS
 		u := promptDefault("User", "zharp_monitor")
 		pass := uiReadPassword("Password:")
 		db := promptDefault("Database", "postgres")
-		receiver = "postgresql"
-		block = fmt.Sprintf(`
-  postgresql:
-    endpoint: %s:%s
-    username: %s
-    password: "${env:PG_PASSWORD}"
-    databases:
-      - %s
-    collection_interval: 30s
-    tls:
-      insecure: true
-`, h, pt, u, db)
+		receiver, block = postgresReceiversNamed(h, pt, u, db, "")
 		ev["PG_PASSWORD"] = pass
 		uiOK("PostgreSQL configured.")
 		fmt.Println()
@@ -563,16 +555,7 @@ func configureService(svcType string) (receiver, block string, logSources []LogS
 		u := promptDefault("User", "zharp_monitor")
 		pass := uiReadPassword("Password:")
 		receiver = "mongodb"
-		block = fmt.Sprintf(`
-  mongodb:
-    hosts:
-      - endpoint: %s
-    username: %s
-    password: "${env:MONGO_PASSWORD}"
-    collection_interval: 30s
-    tls:
-      insecure: true
-`, ep, u)
+		block = mongoReceiverBlock("mongodb", ep, u, "MONGO_PASSWORD")
 		ev["MONGO_PASSWORD"] = pass
 		uiOK("MongoDB configured.")
 		fmt.Println()

@@ -72,9 +72,9 @@ func TestSecondPostgresGetsItsOwnPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The first database: unchanged default receiver in the main pipeline.
+	// The first database: the default receiver and its sqlquery helper (slow queries, locks, version) in the main pipeline.
 	receiver, block, _, env, err := parseAddArgs("pg", []string{"--password", "x", "--db", "app"})
-	if err != nil || receiver != "postgresql" || env["PG_PASSWORD"] != "x" {
+	if err != nil || receiver != "postgresql, sqlquery/postgresql" || env["PG_PASSWORD"] != "x" {
 		t.Fatalf("default: %v %s %v", err, receiver, env)
 	}
 	if err := addReceiverToConfig(path, receiver, block); err != nil {
@@ -83,7 +83,7 @@ func TestSecondPostgresGetsItsOwnPipeline(t *testing.T) {
 
 	// The second: named.
 	receiver, block, _, env, err = parseAddArgs("pg", []string{"--name", "orders", "--host", "10.0.0.12", "--password", "y", "--db", "orders"})
-	if err != nil || receiver != "postgresql/orders" || env["PG_PASSWORD_ORDERS"] != "y" {
+	if err != nil || receiver != "postgresql/orders, sqlquery/postgresql_orders" || env["PG_PASSWORD_ORDERS"] != "y" {
 		t.Fatalf("named: %v %s %v", err, receiver, env)
 	}
 	data, _ := os.ReadFile(path)
@@ -96,9 +96,9 @@ func TestSecondPostgresGetsItsOwnPipeline(t *testing.T) {
 		`password: "${env:PG_PASSWORD_ORDERS}"`,
 		"\n  zharp/postgresql_orders:\n",
 		`database: "postgresql/orders"`,
-		"metrics/postgresql_orders:\n      receivers: [postgresql/orders]",
+		"metrics/postgresql_orders:\n      receivers: [postgresql/orders, sqlquery/postgresql_orders]",
 		"exporters: [zharp/postgresql_orders]",
-		"    metrics:\n      receivers: [postgresql]\n", // the first database is untouched
+		"    metrics:\n      receivers: [postgresql, sqlquery/postgresql]\n", // the first database is untouched
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("missing %q in:\n%s", want, content)

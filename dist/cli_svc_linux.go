@@ -101,6 +101,9 @@ func svcUninstall() error {
 	os.Remove("/etc/systemd/system/zharp-collector.service")               //nolint:errcheck
 	exec.Command("systemctl", "daemon-reload").Run()                       //nolint:errcheck
 	os.RemoveAll("/etc/zharp-collector")                                   //nolint:errcheck
+	// Actions: the agent's sudoers entry and the "allowed" marker go with it (actions.yaml stays).
+	os.Remove("/etc/sudoers.d/zharp-actions") //nolint:errcheck
+	os.Remove("/etc/zharp/actions.enabled")   //nolint:errcheck
 	exec.Command("userdel", "zharp-collector").Run()                       //nolint:errcheck
 	return nil
 }

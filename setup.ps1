@@ -16,6 +16,9 @@
 # On a machine where the collector is already set up (its config exists) it updates instead: the
 # binary is replaced and `zharp-collector update --apply` adds what the new version detects,
 # keeping the config, API key and everything already collected. No API key is needed then.
+#
+# Actions (restart a container, block IPs, isolate the server... run from Zharp) are Linux-only
+# for now: a Windows agent always advertises them as off, and ZHARP_ACTIONS is ignored here.
 
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"

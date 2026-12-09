@@ -5,6 +5,10 @@ package zharpexporter
 // agent asks POST /agent/checks what to run, runs each check on its own interval (and any test
 // run from the New monitor form at once), and posts the results to POST /agent/check-results.
 // Only the main exporter runs them: never a per-database instance or a serverless sidecar.
+//
+// The same poll carries actions (actions.go): the agent advertises what it can run in an
+// "actions" block, the reply hands over "actionRuns", and each result goes to
+// POST /agent/actions/result.
 
 import (
 	"bytes"
@@ -64,6 +68,8 @@ type checkSpec struct {
 	Ping        *pingSpec `json:"ping,omitempty"`
 	Port        *portSpec `json:"port,omitempty"`
 	DB          *dbSpec   `json:"db,omitempty"`
+	// Command names one of this server's own commands (checks_command.go), never a command line.
+	Command *commandSpec `json:"command,omitempty"`
 }
 
 type checkResult struct {
@@ -110,6 +116,12 @@ func runCheck(ctx context.Context, s checkSpec) checkResult {
 		} else {
 			r = runDatabase(ctx, *s.DB, s.timeout())
 		}
+	case "command":
+		if s.Command == nil {
+			r = down("No command settings")
+		} else {
+			r = runCommandCheck(ctx, *s.Command, s.timeout())
+		}
 	default:
 		r = down(fmt.Sprintf("This agent can't run %q checks; update it", s.Kind))
 	}
@@ -139,16 +151,26 @@ type checkRunner struct {
 	nextRun map[int64]time.Time
 	pending []checkResult
 	slots   chan struct{}
+
+	actions *actionRunner
+	// Security posture for Zharp's Security · Servers tab (posture.go).
+	posture *postureReporter
 }
 
 func newCheckRunner(cfg *Config, logger *zap.Logger, hostname string) *checkRunner {
-	return &checkRunner{
+	c := &checkRunner{
 		cfg: cfg, logger: logger, hostname: hostname,
 		client:  defaultHTTPClient(15 * time.Second),
 		specs:   map[int64]checkSpec{},
 		nextRun: map[int64]time.Time{},
 		slots:   make(chan struct{}, maxConcurrent),
+		actions: newActionRunner(cfg, logger, hostname),
+		posture: newPostureReporter(logger, hostname),
 	}
+	c.actions.send = func(ctx context.Context, r actionResult) error {
+		return c.post(ctx, "/agent/actions/result", r, nil, "action result")
+	}
+	return c
 }
 
 func (c *checkRunner) loop(ctx context.Context) {
@@ -158,6 +180,8 @@ func (c *checkRunner) loop(ctx context.Context) {
 		c.poll(ctx)
 		c.runDue(ctx)
 		c.flush(ctx)
+		c.actions.flush(ctx)
+		c.posture.tick(ctx, c.post)
 		select {
 		case <-ctx.Done():
 			return
@@ -170,13 +194,30 @@ func (c *checkRunner) loop(ctx context.Context) {
 func (c *checkRunner) poll(ctx context.Context) {
 	var reply struct {
 		Data struct {
-			Checks []checkSpec `json:"checks"`
-			Tests  []checkSpec `json:"tests"`
+			Checks     []checkSpec `json:"checks"`
+			Tests      []checkSpec `json:"tests"`
+			ActionRuns []actionRun `json:"actionRuns"`
+			// Which server and workspace this agent is; signed runs must name the same.
+			Agent *struct {
+				ID          int64 `json:"id"`
+				WorkspaceID int64 `json:"workspaceId"`
+			} `json:"agent"`
+			// Signing-key rotations, each signed by the key it replaces.
+			KeyRotation []signedEnvelope `json:"keyRotation"`
 		} `json:"data"`
 	}
-	if err := c.post(ctx, "/agent/checks", map[string]any{"hostname": c.hostname}, &reply, "checks"); err != nil {
+	body := map[string]any{"hostname": c.hostname, "actions": c.actions.block(), "checkCommands": localCommands.block()}
+	if err := c.post(ctx, "/agent/checks", body, &reply, "checks"); err != nil {
 		return
 	}
+	if a := reply.Data.Agent; a != nil {
+		c.actions.setIdentity(a.ID, a.WorkspaceID)
+	}
+	if len(reply.Data.KeyRotation) > 0 {
+		c.actions.applyRotations(reply.Data.KeyRotation)
+	}
+	// Runs Zharp handed over: each in its own goroutine, refused when they can't go ahead.
+	c.actions.accept(ctx, reply.Data.ActionRuns)
 	c.mu.Lock()
 	seen := map[int64]bool{}
 	for _, s := range reply.Data.Checks {

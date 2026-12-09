@@ -844,6 +844,9 @@ func runApply(opts applyOptions) {
 				uiDimMsg(note)
 			}
 		}
+		if note := ensureChecksSample(); note != "" {
+			uiDimMsg(note)
+		}
 	}
 	if !opts.dryRun && (out.configChanged || opts.binaryChanged()) {
 		uiInfo("Restarting service to apply changes...")

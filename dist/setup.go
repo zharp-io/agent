@@ -92,17 +92,10 @@ func runSetupWizard(cfgPath string) {
 	}
 
 	options := []svcOption{
-		{
-			name: "PostgreSQL", receiver: "postgresql",
-			block: `
-  postgresql:
-    endpoint: localhost:5432
-    username: zharp_monitor
-    password: "${env:PG_PASSWORD}"
-    collection_interval: 30s
-    tls:
-      insecure: true`,
-		},
+		func() svcOption {
+			receivers, block := postgresReceiversNamed("localhost", "5432", "zharp_monitor", "postgres", "")
+			return svcOption{name: "PostgreSQL", receiver: receivers, block: strings.TrimRight(block, "\n")}
+		}(),
 		func() svcOption {
 			receivers, block := mysqlReceivers("localhost", "3306", "zharp_monitor")
 			return svcOption{name: "MySQL / MariaDB", receiver: receivers, block: strings.TrimRight(block, "\n")}
@@ -116,13 +109,7 @@ func runSetupWizard(cfgPath string) {
 		},
 		{
 			name: "MongoDB", receiver: "mongodb",
-			block: `
-  mongodb:
-    hosts:
-      - endpoint: localhost:27017
-    collection_interval: 30s
-    tls:
-      insecure: true`,
+			block: strings.TrimRight(mongoReceiverBlock("mongodb", "localhost:27017", "", ""), "\n"),
 		},
 	}
 

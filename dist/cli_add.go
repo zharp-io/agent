@@ -124,19 +124,8 @@ func parseAddArgs(svcType string, args []string) (receiver, block string, logSou
 		if err = checkDatabaseName(*name); err != nil {
 			return
 		}
-		id, env := namedIDs("postgresql", "PG_PASSWORD", *name)
-		receiver = id
-		block = fmt.Sprintf(`
-  %s:
-    endpoint: %s:%s
-    username: %s
-    password: "${env:%s}"
-    databases:
-      - %s
-    collection_interval: 30s
-    tls:
-      insecure: true
-`, id, *host, *port, *user, env, *db)
+		_, env := namedIDs("postgresql", "PG_PASSWORD", *name)
+		receiver, block = postgresReceiversNamed(*host, *port, *user, *db, *name)
 		envVars[env] = *pass
 
 	case "mysql":
@@ -207,16 +196,7 @@ func parseAddArgs(svcType string, args []string) (receiver, block string, logSou
 		}
 		id, env := namedIDs("mongodb", "MONGO_PASSWORD", *name)
 		receiver = id
-		block = fmt.Sprintf(`
-  %s:
-    hosts:
-      - endpoint: %s
-    username: %s
-    password: "${env:%s}"
-    collection_interval: 30s
-    tls:
-      insecure: true
-`, id, *endpoint, *user, env)
+		block = mongoReceiverBlock(id, *endpoint, *user, env)
 		envVars[env] = *pass
 
 	case "docker":
