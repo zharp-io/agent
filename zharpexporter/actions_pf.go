@@ -175,6 +175,18 @@ func pfRuleLines(out string) string {
 	return strings.Join(keep, "\n")
 }
 
+// pfQuiet is pfctl's output without the two lines about ALTQ it prints on every run on a Mac.
+func pfQuiet(out string) string {
+	var keep []string
+	for _, l := range strings.SplitAfter(out, "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "No ALTQ support") || strings.HasPrefix(t, "ALTQ related functions") {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return strings.Join(keep, "")
+}
+
 // pfRelease gives back the pf reference the agent took, if it holds one: pf goes back to how it
 // was (off, unless something else holds it on).
 func (a *actionRunner) pfRelease(ctx context.Context) string {
@@ -236,7 +248,7 @@ func (a *actionRunner) runMacBlock(ctx context.Context, def actionDef, p actionP
 	}
 	step(a.now(), "Running "+strings.Join(argv, " "))
 	out, code, err := a.exec(ctx, argv, true, maxCaptureBytes)
-	res.Output = tailUTF8(out, maxOutputBytes)
+	res.Output = tailUTF8([]byte(pfQuiet(string(out))), maxOutputBytes)
 	if code >= 0 {
 		res.ExitCode = &code
 	}

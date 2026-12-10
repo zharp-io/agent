@@ -359,7 +359,7 @@ func (f *fakeLaunchd) run(_ context.Context, argv []string, _ bool, _ int) ([]by
 				for _, ip := range rest[1:] {
 					f.table[ip] = true
 				}
-				return []byte(fmt.Sprintf("%d/%d addresses added.\n", len(rest)-1, len(rest)-1)), 0, nil
+				return []byte(fmt.Sprintf("No ALTQ support in kernel\nALTQ related functions disabled\n%d/%d addresses added.\n", len(rest)-1, len(rest)-1)), 0, nil
 			case "delete":
 				for _, ip := range rest[1:] {
 					delete(f.table, ip)
@@ -575,6 +575,9 @@ func TestMacBlockIPs(t *testing.T) {
 		if !strings.Contains(strings.Join(steps, "\n"), want) {
 			t.Errorf("steps lack %q: %q", want, steps)
 		}
+	}
+	if r.Output != "1/1 addresses added.\n" {
+		t.Errorf("output: %q", r.Output)
 	}
 	if raw, _ := os.ReadFile(pfFiles.token); strings.TrimSpace(string(raw)) != "1001" {
 		t.Errorf("token: %q", raw)
