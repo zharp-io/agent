@@ -177,6 +177,16 @@ func TestServiceActions(t *testing.T) {
 		return fe.run(ctx, argv, tail, limit)
 	}
 	b := a.block()
+	// block() lists the deployments in the background; let that finish so its call doesn't land
+	// between the ones this test checks.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		a.mu.Lock()
+		busy := a.workloadsBusy
+		a.mu.Unlock()
+		if !busy {
+			break
+		}
+	}
 	var names []string
 	for _, s := range b.Services {
 		names = append(names, s.Name)
