@@ -10,7 +10,10 @@ package zharpexporter
 // exec (never a shell) and reports back. Off unless the server's owner turned it on with
 // `sudo zharp-collector actions enable` (or ZHARP_ACTIONS=1 at install).
 //
-// Linux only for now: everywhere else the agent advertises enabled:false and refuses every run.
+// Linux and Windows. On Windows the agent runs as LocalSystem and does the root actions itself:
+// services through the Service Control Manager, Block IPs with Windows Firewall rules, reboot
+// with shutdown.exe, custom actions from %ProgramData%\Zharp\actions.yaml (actions_windows.go).
+// Isolate server stays Linux-only. macOS agents advertise enabled:false and refuse every run.
 
 import (
 	"errors"
@@ -27,13 +30,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Where `zharp-collector actions enable` puts things. Root-owned, readable by the agent's user.
+// Where `zharp-collector actions enable` puts the Linux-only files: the firewall rules the root
+// actions load and the sudoers entry. Root-owned, readable by the agent's user. ActionsDir,
+// ActionsFile and ActionsMarker are in actions_paths_*.go (Windows keeps them in ProgramData).
 const (
-	ActionsDir     = "/etc/zharp"
-	ActionsFile    = ActionsDir + "/actions.yaml"
-	ActionsMarker  = ActionsDir + "/actions.enabled"
-	IsolateFile    = ActionsDir + "/isolate.nft"
-	BlockFile      = ActionsDir + "/block.nft"
+	IsolateFile    = "/etc/zharp/isolate.nft"
+	BlockFile      = "/etc/zharp/block.nft"
 	ActionsSudoers = "/etc/sudoers.d/zharp-actions"
 
 	// IsolateTable is the nftables table isolate.nft creates and release-isolation deletes.
@@ -78,41 +80,89 @@ const (
 	targetService    = "service"
 )
 
-// builtinActions is the table in the spec. Command is the advertised description; containers go
-// through the Docker Engine API on its socket and Kubernetes through its API (actions_docker.go,
-// actions_k8s.go), systemd through systemctl via the root helper (actions_systemd.go), the
-// firewall through nft. Nothing is built from a string.
-var builtinActions = []actionDef{
-	{ID: "restart-container", Label: "Restart container", Target: targetContainer, Command: "Docker API: POST /containers/<name>/restart?t=<grace> (SIGTERM, SIGKILL after the grace period)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
-	{ID: "stop-container", Label: "Stop container", Target: targetContainer, Command: "Docker API: POST /containers/<name>/stop?t=<grace> (SIGTERM, SIGKILL after the grace period)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
-	{ID: "start-container", Label: "Start container", Target: targetContainer, Command: "Docker API: POST /containers/<name>/start", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "none"},
-	{ID: "kill-container", Label: "Kill container", Target: targetContainer, Command: "Docker API: POST /containers/<name>/kill?signal=SIGKILL", RunAs: AgentRunAs, TimeoutSec: 10, Approval: "admins"},
-	{ID: "restart-deployment", Label: "Restart deployment", Target: targetDeployment, Command: "Kubernetes API: PATCH deployment <ns>/<name> (rollout restart)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
-	{ID: "delete-pod", Label: "Delete pod", Target: targetPod, Command: "Kubernetes API: DELETE pod <ns>/<name>", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "none"},
-	{ID: "scale-to-zero", Label: "Scale to 0", Target: targetDeployment, Command: "Kubernetes API: PATCH deployment <ns>/<name>/scale replicas=0", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "admins"},
-	{ID: "restart-service", Label: "Restart service", Target: targetService, Command: "systemctl restart <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
-	{ID: "stop-service", Label: "Stop service", Target: targetService, Command: "systemctl stop <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
-	{ID: "start-service", Label: "Start service", Target: targetService, Command: "systemctl start <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
-	{ID: "block-ips", Label: "Block IPs", Target: targetServer, Command: "nft add element inet zharp deny { <ips> timeout <hours>h } (24 hours unless hours is set; 0 = until removed)", RunAs: "root", TimeoutSec: 15, Approval: "admins"},
-	{ID: "unblock-ips", Label: "Unblock IPs", Target: targetServer, Command: "nft delete element inet zharp deny { <ips> }", RunAs: "root", TimeoutSec: 15, Approval: "none"},
-	{ID: "isolate-server", Label: "Isolate server", Target: targetServer, Command: "nft -f /etc/zharp/isolate.nft", RunAs: "root", TimeoutSec: 15, Approval: "second-person"},
-	{ID: "release-isolation", Label: "Release from isolation", Target: targetServer, Command: "nft delete table inet zharp_isolate", RunAs: "root", TimeoutSec: 15, Approval: "none"},
-	{ID: "reboot-server", Label: "Reboot server", Target: targetServer, Command: "systemctl reboot, 15 s after the result is sent (shutdown -r +1 without systemd)", RunAs: "root", TimeoutSec: 30, Approval: "second-person"},
-}
+// onWindows picks the Windows built-ins and rules (actions_windows.go). A variable so the shared
+// tests can describe the Linux agent on any system, and the Windows tests the Windows one.
+var onWindows = runtime.GOOS == "windows"
 
-func init() {
-	for i := range builtinActions {
-		builtinActions[i].Builtin = true
+// SystemRunAs is who everything runs as on Windows: the agent's own account.
+const SystemRunAs = "LocalSystem"
+
+// builtinActions is the table in the spec, for this system (builtinsFor).
+var builtinActions = builtinsFor(onWindows)
+
+// builtinsFor is the table in the spec. Command is the advertised description and says what
+// really runs; containers go through the Docker Engine API on its socket (a named pipe on
+// Windows) and Kubernetes through its API (actions_docker.go, actions_k8s.go). On Linux systemd
+// goes through systemctl via the root helper (actions_systemd.go) and the firewall through nft;
+// on Windows services go through the Service Control Manager, the firewall through Windows
+// Firewall rules in the Zharp group (actions_winfw.go), and there is no Isolate server. Nothing
+// is built from a string.
+func builtinsFor(windows bool) []actionDef {
+	containers := "Docker API"
+	if windows {
+		containers = `Docker API (\\.\pipe\docker_engine)`
 	}
+	list := []actionDef{
+		{ID: "restart-container", Label: "Restart container", Target: targetContainer, Command: containers + ": POST /containers/<name>/restart?t=<grace> (SIGTERM, SIGKILL after the grace period)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
+		{ID: "stop-container", Label: "Stop container", Target: targetContainer, Command: containers + ": POST /containers/<name>/stop?t=<grace> (SIGTERM, SIGKILL after the grace period)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
+		{ID: "start-container", Label: "Start container", Target: targetContainer, Command: containers + ": POST /containers/<name>/start", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "none"},
+		{ID: "kill-container", Label: "Kill container", Target: targetContainer, Command: containers + ": POST /containers/<name>/kill?signal=SIGKILL", RunAs: AgentRunAs, TimeoutSec: 10, Approval: "admins"},
+		{ID: "restart-deployment", Label: "Restart deployment", Target: targetDeployment, Command: "Kubernetes API: PATCH deployment <ns>/<name> (rollout restart)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
+		{ID: "delete-pod", Label: "Delete pod", Target: targetPod, Command: "Kubernetes API: DELETE pod <ns>/<name>", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "none"},
+		{ID: "scale-to-zero", Label: "Scale to 0", Target: targetDeployment, Command: "Kubernetes API: PATCH deployment <ns>/<name>/scale replicas=0", RunAs: AgentRunAs, TimeoutSec: 30, Approval: "admins"},
+	}
+	if windows {
+		list = append(list,
+			actionDef{ID: "restart-service", Label: "Restart service", Target: targetService, Command: "Service Control Manager: stop <service>, wait until it has stopped, start it, wait until it runs", RunAs: SystemRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "stop-service", Label: "Stop service", Target: targetService, Command: "Service Control Manager: stop <service>, wait until it has stopped", RunAs: SystemRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "start-service", Label: "Start service", Target: targetService, Command: "Service Control Manager: start <service>, wait until it runs", RunAs: SystemRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "block-ips", Label: "Block IPs", Target: targetServer, Command: "powershell New-NetFirewallRule -Group Zharp -Name Zharp-Block-<ip> -Direction Inbound -Action Block -RemoteAddress <ip>, one rule per address (24 hours unless hours is set, then the agent removes it; 0 = until removed)", RunAs: SystemRunAs, TimeoutSec: 60, Approval: "admins"},
+			actionDef{ID: "unblock-ips", Label: "Unblock IPs", Target: targetServer, Command: "powershell Remove-NetFirewallRule -Name Zharp-Block-<ip>, for each address", RunAs: SystemRunAs, TimeoutSec: 60, Approval: "none"},
+			actionDef{ID: "reboot-server", Label: "Reboot server", Target: targetServer, Command: `shutdown /r /t 15 /c "Reboot asked for from Zharp" (15 s after the result is sent)`, RunAs: SystemRunAs, TimeoutSec: 30, Approval: "second-person"},
+		)
+	} else {
+		list = append(list,
+			actionDef{ID: "restart-service", Label: "Restart service", Target: targetService, Command: "systemctl restart <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "stop-service", Label: "Stop service", Target: targetService, Command: "systemctl stop <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "start-service", Label: "Start service", Target: targetService, Command: "systemctl start <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "block-ips", Label: "Block IPs", Target: targetServer, Command: "nft add element inet zharp deny { <ips> timeout <hours>h } (24 hours unless hours is set; 0 = until removed)", RunAs: "root", TimeoutSec: 15, Approval: "admins"},
+			actionDef{ID: "unblock-ips", Label: "Unblock IPs", Target: targetServer, Command: "nft delete element inet zharp deny { <ips> }", RunAs: "root", TimeoutSec: 15, Approval: "none"},
+			actionDef{ID: "isolate-server", Label: "Isolate server", Target: targetServer, Command: "nft -f " + IsolateFile, RunAs: "root", TimeoutSec: 15, Approval: "second-person"},
+			actionDef{ID: "release-isolation", Label: "Release from isolation", Target: targetServer, Command: "nft delete table inet " + IsolateTable, RunAs: "root", TimeoutSec: 15, Approval: "none"},
+			actionDef{ID: "reboot-server", Label: "Reboot server", Target: targetServer, Command: "systemctl reboot, 15 s after the result is sent (shutdown -r +1 without systemd)", RunAs: "root", TimeoutSec: 30, Approval: "second-person"},
+		)
+	}
+	for i := range list {
+		list[i].Builtin = true
+		if windows && list[i].RunAs == AgentRunAs {
+			list[i].RunAs = SystemRunAs
+		}
+	}
+	return list
 }
 
-// actionsSupported: Linux only for now (docker/kubectl/nft and sudoers). Windows and macOS
-// agents advertise enabled:false.
-// A variable so tests on other systems can run the Linux paths.
-var actionsSupported = func() bool { return runtime.GOOS == "linux" }
+// actionsSupported: Linux and Windows. macOS agents advertise enabled:false.
+// A variable so tests on other systems can run these paths.
+var actionsSupported = func() bool { return runtime.GOOS == "linux" || runtime.GOOS == "windows" }
+
+// actionsFileTrusted refuses the marker, actions.yaml or actions-targets when someone other than
+// the server's administrators could have written it. On Windows the agent runs everything as
+// LocalSystem and users can create files under ProgramData, so it checks (Administrators or
+// SYSTEM own it, only they may write it); on Linux root owns /etc/zharp and the root helper
+// re-checks actions.yaml itself (actions_owner_*.go). A variable so tests can use their own files.
+var actionsFileTrusted = checkActionsFileTrusted
+
+// actionsEnableHint is how to turn actions on, for refusals.
+func actionsEnableHint() string {
+	if onWindows {
+		return "zharp-collector actions enable, in PowerShell as Administrator"
+	}
+	return "sudo zharp-collector actions enable"
+}
 
 // ActionsEnabled says whether this server's owner allowed actions: ZHARP_ACTIONS=1 in the
-// agent's environment, or the marker `zharp-collector actions enable` writes.
+// agent's environment, or the marker `zharp-collector actions enable` writes (one only the
+// server's administrators could have written).
 func ActionsEnabled() bool {
 	if !actionsSupported() {
 		return false
@@ -121,8 +171,10 @@ func ActionsEnabled() bool {
 	case "1", "true", "yes", "on":
 		return true
 	}
-	_, err := os.Stat(ActionsMarker)
-	return err == nil
+	if _, err := os.Stat(ActionsMarker); err != nil {
+		return false
+	}
+	return actionsFileTrusted(ActionsMarker) == nil
 }
 
 // customAction is one entry of actions.yaml.
@@ -143,10 +195,17 @@ var (
 	iconRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 	// run_as names a system user (zharp, zharp-actions, root, or another account on the server).
 	runAsRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	// Characters a shell would treat specially. The command runs without one, so they would be
-	// passed through literally, which is never what someone writing them meant.
-	shellChars = "|&;<>()$`\\\"'*?[]{}~!#\n"
 )
+
+// shellChars are characters a shell would treat specially. The command runs without one, so they
+// would be passed through literally, which is never what someone writing them meant. A backslash
+// is only special on Linux: on Windows it is how paths are written.
+func shellChars() string {
+	if onWindows {
+		return "|&;<>()$`\"'*?[]{}~!#\n"
+	}
+	return "|&;<>()$`\\\"'*?[]{}~!#\n"
+}
 
 // Who custom actions run as. ActionsUser is the default: an unprivileged account of its own
 // with no shell, no home and no groups, made by `actions enable` and install.sh. AgentRunAs is
@@ -251,6 +310,14 @@ func validateCustom(e customAction) (actionDef, error) {
 	d.argv = argv
 	d.Command = strings.Join(argv, " ")
 	switch r := strings.TrimSpace(e.RunAs); {
+	case onWindows:
+		if err := checkWindowsProgram(argv); err != nil {
+			return d, err
+		}
+		if r != "" && !strings.EqualFold(r, SystemRunAs) && !strings.EqualFold(r, "SYSTEM") {
+			return d, fmt.Errorf("run_as %q: on Windows custom actions run as LocalSystem, the agent's own account (leave run_as out)", e.RunAs)
+		}
+		d.RunAs = SystemRunAs
 	case r == "":
 		d.RunAs = ActionsUser
 	case r == AgentUser:
@@ -300,7 +367,7 @@ func parseRun(n yaml.Node, params []paramDef) ([]string, error) {
 		if run == "" {
 			return nil, errors.New("run is missing")
 		}
-		if strings.ContainsAny(placeholderRe.ReplaceAllString(run, ""), shellChars) {
+		if strings.ContainsAny(placeholderRe.ReplaceAllString(run, ""), shellChars()) {
 			return nil, errors.New("run is split on spaces and runs without a shell: quotes, pipes, redirects and variables are not supported (give run as a list of arguments, or put it in a script)")
 		}
 		argv = strings.Fields(run)
@@ -442,6 +509,11 @@ func (r *actionRegistry) reload(now time.Time) {
 		// Unreadable: keep the last good list rather than dropping actions people rely on.
 		r.errMsg = "actions.yaml: " + err.Error()
 	default:
+		if err := actionsFileTrusted(r.file); err != nil {
+			// Someone other than the server's administrators could have written it: offer none of it.
+			r.custom, r.errMsg = nil, "actions.yaml: "+err.Error()
+			break
+		}
 		defs, errs := parseActionsYAML(data)
 		r.custom, r.errMsg = defs, strings.Join(errs, "; ")
 	}
@@ -454,6 +526,12 @@ func (r *actionRegistry) reload(now time.Time) {
 		r.scope, r.scoped = nil, true
 		r.errMsg = joinErr(r.errMsg, "actions-targets: "+err.Error())
 	default:
+		if err := actionsFileTrusted(r.scopeFile); err != nil {
+			// Not the administrators' list: allow nothing rather than what it says.
+			r.scope, r.scoped = nil, true
+			r.errMsg = joinErr(r.errMsg, "actions-targets: "+err.Error())
+			break
+		}
 		pats, errs := parseTargetsFile(scope)
 		r.scope, r.scoped = pats, true
 		r.errMsg = joinErr(r.errMsg, strings.Join(errs, "; "))
@@ -527,3 +605,57 @@ const ActionsYAMLExample = `# Custom actions people can run on this server from 
 #   target: server                   # server | container:<name> (which row menu shows it)
 #   icon: list-restart               # optional lucide icon name
 `
+
+// ActionsYAMLExampleWindows is the Windows counterpart (%ProgramData%\Zharp\actions.yaml).
+const ActionsYAMLExampleWindows = `# Custom actions people can run on this server from Zharp.
+# The agent re-reads this file every minute. Entries with mistakes are skipped and the reason
+# shows in Zharp. Only Administrators and SYSTEM may change this file: the agent ignores it
+# otherwise. Commands run without a shell, as LocalSystem (the agent's own account; run_as is not
+# supported on Windows). "run" is a list of arguments (or one line split on spaces) and starts
+# with the full path of an .exe, or with powershell -NoProfile -NonInteractive. A {name}
+# placeholder is filled with a value someone picks in Zharp, only if it is declared under params
+# and the value passes its type or list. Inside a PowerShell -Command, keep string patterns to
+# plain characters: PowerShell reads the value as part of its script.
+#
+# - id: restart-app-pool             # ^[a-z0-9][a-z0-9-]{1,62}$
+#   label: Recycle app pool
+#   run: ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Restart-WebAppPool -Name {pool}"]
+#   params:
+#     pool: { type: enum, values: ["Default", "Api"] }   # enum | string (pattern:) | int (min:, max:)
+#   timeout: 60s                     # at most 10m
+#   approval: none                   # none | admins | second-person
+#   target: server                   # server | container:<name> (which row menu shows it)
+#   icon: list-restart               # optional lucide icon name
+`
+
+// checkWindowsProgram: on Windows a custom action's program is an .exe given by its full path, or
+// PowerShell (powershell or pwsh) told not to load profiles or ask anything.
+func checkWindowsProgram(argv []string) error {
+	prog := argv[0]
+	base := strings.ToLower(prog[strings.LastIndexAny(prog, `\/`)+1:])
+	switch strings.TrimSuffix(base, ".exe") {
+	case "powershell", "pwsh":
+		var noProfile, nonInteractive bool
+		for _, a := range argv[1:] {
+			switch strings.ToLower(a) {
+			case "-noprofile", "-nop":
+				noProfile = true
+			case "-noninteractive", "-noni":
+				nonInteractive = true
+			}
+		}
+		if !noProfile || !nonInteractive {
+			return fmt.Errorf("run: %s needs -NoProfile -NonInteractive (no profile scripts, no prompts)", prog)
+		}
+		return nil
+	}
+	if !windowsAbsPath(prog) || !strings.HasSuffix(base, ".exe") {
+		return fmt.Errorf("run: on Windows the program is an .exe's full path (C:\\...\\tool.exe) or powershell -NoProfile -NonInteractive, not %q", prog)
+	}
+	return nil
+}
+
+// windowsAbsPath: C:\... (a drive letter and a backslash or slash).
+func windowsAbsPath(p string) bool {
+	return len(p) > 3 && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z') && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}

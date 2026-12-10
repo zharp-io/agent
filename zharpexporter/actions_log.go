@@ -1,11 +1,13 @@
 package zharpexporter
 
-// The server owner's own record of actions: /var/log/zharp/actions.log, one JSON line per event
+// The server owner's own record of actions: /var/log/zharp/actions.log (on Windows
+// %ProgramData%\Zharp\state\actions.log), one JSON line per event
 // (received, refused, result), appended and never rewritten. It is kept even when Zharp is
 // unreachable. When it passes actionsLogMax it is renamed to actions.log.1 (replacing the one
 // before) and a new file starts, so it never holds more than about twice that.
 //
-// `zharp-collector actions enable` creates /var/log/zharp for the agent's user.
+// `zharp-collector actions enable` creates /var/log/zharp for the agent's user (on Windows the
+// state folder, open to Administrators and SYSTEM only).
 
 import (
 	"encoding/json"
@@ -16,9 +18,6 @@ import (
 
 	"go.uber.org/zap"
 )
-
-// DefaultActionsLogFile is the local actions log on Linux.
-const DefaultActionsLogFile = "/var/log/zharp/actions.log"
 
 var actionsLogMax int64 = 10 << 20
 

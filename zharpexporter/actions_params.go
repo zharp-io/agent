@@ -459,6 +459,9 @@ func SplitIPFamilies(ips []string) (v4, v6 []string) {
 // the fixed nft commands go as they are. Only those commands are in the sudoers file
 // `actions enable` writes.
 func buildArgv(def actionDef, p actionParams, self, nft string) ([]string, error) {
+	if onWindows {
+		return buildWindowsArgv(def, p)
+	}
 	if !def.Builtin {
 		if len(def.argv) == 0 {
 			return nil, errors.New("no command")

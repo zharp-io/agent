@@ -105,6 +105,8 @@ type actionRunner struct {
 	k8sErr  error
 	// systemd says whether this host runs systemd (service actions and the services list).
 	systemd func() bool
+	// blocks are the Windows Firewall blocks and when they end (Windows only, actions_winfw.go).
+	blocks *blockList
 	// settle is how long to wait for a started container's first log lines.
 	settle time.Duration
 	// metrics reads CPU and memory around a run; metricsSettle is how long after it the second
@@ -171,7 +173,7 @@ func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRu
 		a.pinned = keys
 	}
 	stateFile, logFile := cfg.ActionsStateFile, cfg.ActionsLogFile
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || onWindows {
 		if a.keyFile == "" {
 			a.keyFile = DefaultActionsKeyFile
 		}
@@ -180,6 +182,15 @@ func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRu
 		}
 		if logFile == "" {
 			logFile = DefaultActionsLogFile
+		}
+	}
+	if onWindows {
+		a.blocks = newBlockList(DefaultActionsBlocksFile)
+		// The key, the state and the log: Administrators and SYSTEM only, before anything is read.
+		if a.enabled() {
+			if err := securePrivateDir(ActionsStateDir); err != nil {
+				logger.Warn("actions: can't close the actions state folder to everyone but Administrators and SYSTEM", zap.String("dir", ActionsStateDir), zap.Error(err))
+			}
 		}
 	}
 	a.state = newActionsState(stateFile, logger)
@@ -402,10 +413,10 @@ type checked struct {
 func (a *actionRunner) check(r actionRun) (checked, string) {
 	var c checked
 	if !actionsSupported() {
-		return c, "Actions run on Linux servers only"
+		return c, "Actions run on Linux and Windows servers only"
 	}
 	if !a.enabled() {
-		return c, "Actions are turned off on this server (sudo zharp-collector actions enable)"
+		return c, "Actions are turned off on this server (" + actionsEnableHint() + ")"
 	}
 	now := a.now()
 
@@ -618,6 +629,12 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 		return finish("succeeded", "")
 	}
 
+	if service && onWindows {
+		return a.runWindowsService(ctx, def, p, &res, step, finish, timedOut)
+	}
+	if fw := a.firewallLock(def); fw != nil {
+		defer fw.Unlock()
+	}
 	argv, err := buildArgv(def, p, a.self, a.nft)
 	if err != nil {
 		step(start, "Refused: "+err.Error())
@@ -662,6 +679,11 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 			}
 		}
 		return finish("succeeded", "")
+	}
+	if err := a.recordBlocks(def, p); err != nil {
+		msg := "The firewall changed, but the agent couldn't note when the blocks end (" + err.Error() + "); see Get-NetFirewallRule -Group " + FirewallGroup
+		step(a.now(), msg)
+		return finish("failed", msg)
 	}
 	step(a.now(), doneText(def, p))
 	return finish("succeeded", "")
@@ -937,11 +959,10 @@ func runArgv(ctx context.Context, argv []string, tail bool, limit int) ([]byte, 
 		return nil, -1, errors.New("empty command")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	killGroupOnCancel(cmd)
 	out := &limitBuffer{tail: tail, limit: limit}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := runGroup(cmd)
 	code := -1
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()

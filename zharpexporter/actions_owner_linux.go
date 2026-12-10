@@ -27,10 +27,22 @@ func checkRootOwned(path string) error {
 	return nil
 }
 
-// killGroupOnCancel runs the command in its own process group and, when its time is up, kills
-// the whole group: a script's children don't outlive the action's timeout.
+// checkActionsFileTrusted: nothing to check here. /etc/zharp is root's, and the root helper
+// checks actions.yaml itself before running anything from it as root (checkRootOwned).
+func checkActionsFileTrusted(string) error { return nil }
+
+// runGroup runs the command in its own process group and, when its time is up, kills the whole
+// group: a script's children don't outlive the action's timeout.
+func runGroup(cmd *exec.Cmd) error {
+	killGroupOnCancel(cmd)
+	return cmd.Run()
+}
+
 func killGroupOnCancel(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

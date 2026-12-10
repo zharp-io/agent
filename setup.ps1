@@ -17,8 +17,9 @@
 # binary is replaced and `zharp-collector update --apply` adds what the new version detects,
 # keeping the config, API key and everything already collected. No API key is needed then.
 #
-# Actions (restart a container, block IPs, isolate the server... run from Zharp) are Linux-only
-# for now: a Windows agent always advertises them as off, and ZHARP_ACTIONS is ignored here.
+# Actions (restart a service or a container, block IPs, reboot... run from Zharp) are off until
+# someone allows them on this server: `zharp-collector actions enable` in PowerShell as
+# Administrator. Zharp's own install command (agent.ps1) runs it when $env:ZHARP_ACTIONS="1".
 
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"

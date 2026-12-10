@@ -41,8 +41,12 @@ const (
 // A service unit name: letters, digits and ":_.@-" (systemd's own escapes are left out).
 var unitRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,240}\.service$`)
 
-// normalizeUnit checks a service name and adds ".service" when it's left off.
+// normalizeUnit checks a service name and adds ".service" when it's left off. On Windows it
+// checks a Service Control Manager name instead (normalizeWindowsService).
 func normalizeUnit(name string) (string, error) {
+	if onWindows {
+		return normalizeWindowsService(name)
+	}
 	n := strings.TrimSpace(name)
 	if n != "" && !strings.HasSuffix(n, ".service") {
 		n += ".service"
@@ -57,6 +61,9 @@ func normalizeUnit(name string) (string, error) {
 // (restarting it would cut the run off), systemd's own units, D-Bus, logins and the rescue
 // targets are never touched; SSH can be restarted but not stopped, so the way in stays open.
 func protectedService(unit, verb string) string {
+	if onWindows {
+		return protectedWindowsService(unit, verb)
+	}
 	base := strings.TrimSuffix(unit, ".service")
 	switch {
 	case base == AgentUser:
@@ -116,8 +123,12 @@ func SystemctlPath() string {
 	return "/usr/bin/systemctl"
 }
 
-// listServices asks systemd for its services; nil when there is no systemd.
+// listServices asks systemd (on Windows the Service Control Manager) for its services; nil when
+// there is neither.
 func (a *actionRunner) listServices() []serviceInfo {
+	if onWindows {
+		return listWindowsServices()
+	}
 	if !a.systemd() {
 		return nil
 	}

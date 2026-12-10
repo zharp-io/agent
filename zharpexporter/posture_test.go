@@ -2,6 +2,8 @@ package zharpexporter
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -105,5 +107,73 @@ func TestPostureReporterSendsThenAsks(t *testing.T) {
 	defer mu.Unlock()
 	if len(paths) != 2 || paths[0] != "/agent/posture" || paths[1] != "/agent/posture/due" {
 		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestHostRootFrom(t *testing.T) {
+	for in, want := range map[string]string{"": "", "/etc": "", "/hostfs/etc": "/hostfs", "/hostfs/etc/": "/hostfs", " /host/etc ": "/host", "/etc2": "", "/hostfs": ""} {
+		if got := hostRootFrom(in); got != want {
+			t.Errorf("hostRootFrom(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func writeHostFile(t *testing.T, root, rel, text string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// In a container the host's files under /hostfs are read, not the image's.
+func TestPostureReadsTheHostRoot(t *testing.T) {
+	root := filepath.ToSlash(t.TempDir())
+	writeHostFile(t, root, "etc/os-release", "NAME=Ubuntu\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n")
+	writeHostFile(t, root, "etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n")
+	writeHostFile(t, root, "etc/ssh/sshd_config.d/50-cloud.conf", "PasswordAuthentication no\n")
+	writeHostFile(t, root, "etc/ufw/ufw.conf", "ENABLED=yes\n")
+
+	if got := osNameAt(root); got != "Ubuntu 24.04.1 LTS" {
+		t.Fatalf("os = %q", got)
+	}
+	ssh, raw, ok := sshAt(root)
+	if !ok || !ssh.Present || ssh.PasswordAuth == nil || *ssh.PasswordAuth || ssh.PermitRootLogin == nil || *ssh.PermitRootLogin != "yes" || len(raw) != 2 {
+		t.Fatalf("ssh = %+v raw=%v ok=%v", ssh, raw, ok)
+	}
+	if fw := firewallFromHostFiles(root); fw.Tool != "ufw" || fw.Active == nil || !*fw.Active {
+		t.Fatalf("firewall = %+v", fw)
+	}
+}
+
+func TestPostureHostRootUnknowns(t *testing.T) {
+	// Nothing mounted: OS, SSH and firewall are unknown, never the container's own.
+	missing := filepath.ToSlash(filepath.Join(t.TempDir(), "nothing"))
+	if got := osNameAt(missing); got != "" {
+		t.Fatalf("os = %q", got)
+	}
+	if _, _, ok := sshAt(missing); ok || sshdInstalledAt(missing) {
+		t.Fatal("ssh read from a missing root")
+	}
+	if fw := firewallFromHostFiles(missing); fw.Active != nil {
+		t.Fatalf("firewall = %+v, want unknown", fw)
+	}
+
+	// The host's /etc is there: firewalld enabled at boot counts as on; nothing enabled is off.
+	root := filepath.ToSlash(t.TempDir())
+	writeHostFile(t, root, "etc/hostname", "web-1\n")
+	if fw := firewallFromHostFiles(root); fw.Active == nil || *fw.Active {
+		t.Fatalf("firewall = %+v, want off", fw)
+	}
+	writeHostFile(t, root, "etc/systemd/system/multi-user.target.wants/firewalld.service", "")
+	if fw := firewallFromHostFiles(root); fw.Tool != "firewalld" || fw.Active == nil || !*fw.Active {
+		t.Fatalf("firewall = %+v, want firewalld on", fw)
+	}
+	writeHostFile(t, root, "usr/sbin/sshd", "")
+	if !sshdInstalledAt(root) {
+		t.Fatal("sshd binary not seen")
 	}
 }

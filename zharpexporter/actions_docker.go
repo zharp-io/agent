@@ -3,8 +3,8 @@ package zharpexporter
 // Container actions through the Docker Engine API on its local socket (no docker CLI): restart
 // and stop ask Docker to send the container's stop signal (SIGTERM unless it sets another) and
 // SIGKILL after the grace period; kill sends SIGKILL; start starts it. Plain net/http with a
-// unix-socket dialer; no Docker SDK. DOCKER_HOST may name another unix socket, or a plain
-// tcp://host:port (TLS is not supported here).
+// unix-socket dialer (on Windows, Docker's named pipe); no Docker SDK. DOCKER_HOST may name
+// another unix socket or npipe, or a plain tcp://host:port (TLS is not supported here).
 
 import (
 	"bytes"
@@ -18,12 +18,28 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const defaultDockerSocket = "/var/run/docker.sock"
+const (
+	defaultDockerSocket = "/var/run/docker.sock"
+	defaultDockerPipe   = "npipe:////./pipe/docker_engine"
+)
+
+// defaultDockerHost is where Docker listens when DOCKER_HOST doesn't say: its socket, or on
+// Windows its named pipe.
+func defaultDockerHost() string {
+	if runtime.GOOS == "windows" {
+		return defaultDockerPipe
+	}
+	return "unix://" + defaultDockerSocket
+}
+
+// dockerPipePath turns npipe:////./pipe/docker_engine into \\.\pipe\docker_engine.
+func dockerPipePath(u *url.URL) string { return strings.ReplaceAll(u.Path, "/", `\`) }
 
 // dockerAPI talks to the Docker Engine over HTTP.
 type dockerAPI struct {
@@ -36,7 +52,7 @@ type dockerAPI struct {
 func newDockerAPI() *dockerAPI {
 	host := strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	if host == "" {
-		host = "unix://" + defaultDockerSocket
+		host = defaultDockerHost()
 	}
 	u, err := url.Parse(host)
 	if err != nil {
@@ -49,6 +65,16 @@ func newDockerAPI() *dockerAPI {
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer
 				return d.DialContext(ctx, "unix", sock)
+			},
+			MaxIdleConns:    2,
+			IdleConnTimeout: 30 * time.Second,
+		}
+		return &dockerAPI{base: "http://docker", hc: &http.Client{Transport: tr}}
+	case "npipe":
+		pipe := dockerPipePath(u)
+		tr := &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialPipe(ctx, pipe)
 			},
 			MaxIdleConns:    2,
 			IdleConnTimeout: 30 * time.Second,

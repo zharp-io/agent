@@ -1,7 +1,8 @@
 package zharpexporter
 
 // What the actions side remembers across restarts, in one small JSON file
-// (/var/lib/zharp-collector/actions-state.json, the collector's state directory):
+// (/var/lib/zharp-collector/actions-state.json, the collector's state directory; on Windows
+// %ProgramData%\Zharp\state\actions-state.json):
 //
 //   seen        request ids run or refused in the last rememberRequestsFor, so a signed request
 //               replayed after a restart is still refused (memory alone would reopen the window);
@@ -23,9 +24,6 @@ import (
 
 	"go.uber.org/zap"
 )
-
-// DefaultActionsStateFile is where the state lives on Linux (writable by the agent's user).
-const DefaultActionsStateFile = "/var/lib/zharp-collector/actions-state.json"
 
 // How long a request id is remembered. Comfortably longer than a request can stay fresh
 // (maxSignedAge + maxClockSkew).

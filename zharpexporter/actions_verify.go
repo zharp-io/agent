@@ -12,11 +12,10 @@ import (
 	"strings"
 )
 
-// ActionsTargetsFile optionally narrows which targets actions may touch. One pattern per line
-// (# comments): "server", "container:<glob>", "service:<glob>", "k8s-deployment:<namespace>/<glob>",
-// "k8s-pod:<namespace>/<glob>" (globs as in path.Match: *, ?, [a-z]). No file: every target the
-// agent reports. A file with no patterns: no targets at all.
-const ActionsTargetsFile = ActionsDir + "/actions-targets"
+// ActionsTargetsFile (actions_paths_*.go) optionally narrows which targets actions may touch. One
+// pattern per line (# comments): "server", "container:<glob>", "service:<glob>",
+// "k8s-deployment:<namespace>/<glob>", "k8s-pod:<namespace>/<glob>" (globs as in path.Match: *, ?,
+// [a-z]). No file: every target the agent reports. A file with no patterns: no targets at all.
 
 // parseTargetsFile reads the patterns, skipping comments and blank lines. Malformed patterns are
 // returned as errors and left out (they would match nothing anyway).

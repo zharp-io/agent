@@ -6,22 +6,36 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 // collectPosture reads the server's security posture. Every step is read-only and on its own: one
 // that can't run (no permission, tool missing) leaves its part empty instead of failing the report.
+// In a container (HOST_ETC=/hostfs/etc) everything is read from the host's file system, never the
+// agent image's own: what can't be read from the host is reported unknown.
 func collectPosture(ctx context.Context) posture {
-	p := posture{Listening: []listeningPort{}, RootProcesses: []string{}, Processes: []string{}, Raw: []string{}, Updates: updatesPosture{Packages: []string{}}}
-	p.OS = osName()
+	return collectPostureAt(ctx, hostRootFrom(os.Getenv("HOST_ETC")))
+}
 
-	procs := processesByInode()
+func collectPostureAt(ctx context.Context, root string) posture {
+	p := posture{Listening: []listeningPort{}, RootProcesses: []string{}, Processes: []string{}, Raw: []string{}, Updates: updatesPosture{Packages: []string{}}}
+	p.OS = osNameAt(root)
+	if p.OS == "" {
+		p.OS = "Linux"
+	}
+
+	procs := processesByInode(root + "/proc")
+	// In a container, PID 1's network namespace is the host's (the deploy files share the host's
+	// PIDs); /proc/net would be the container's own.
+	netDir := "/proc/net"
+	if root != "" {
+		netDir = root + "/proc/1/net"
+	}
 	for _, file := range []struct {
 		path string
 		v6   bool
-	}{{"/proc/net/tcp", false}, {"/proc/net/tcp6", true}} {
+	}{{netDir + "/tcp", false}, {netDir + "/tcp6", true}} {
 		f, err := os.Open(file.path)
 		if err != nil {
 			continue
@@ -38,54 +52,31 @@ func collectPosture(ctx context.Context) posture {
 	p.Processes = sortedUnique(procs.names, 400)
 	p.RootProcesses = sortedUnique(procs.rootNames, 30)
 
-	// SSH.
-	if b, err := os.ReadFile("/etc/ssh/sshd_config"); err == nil {
-		p.SSH.Present = true
-		text := string(b)
-		// Drop-ins (Ubuntu 22.04+) come first, as sshd reads them through Include.
-		if files, _ := filepath.Glob("/etc/ssh/sshd_config.d/*.conf"); len(files) > 0 {
-			var parts []string
-			for _, f := range files {
-				if d, err := os.ReadFile(f); err == nil {
-					parts = append(parts, string(d))
-				}
-			}
-			text = strings.Join(parts, "\n") + "\n" + text
-		}
-		pa, root, port, raw := parseSSHDConfig(text)
-		if pa == nil {
-			yes := true // sshd's default
-			pa = &yes
-		}
-		p.SSH.PasswordAuth, p.SSH.PermitRootLogin, p.SSH.Port = pa, root, port
+	// SSH: present but unread (no permission) shows as unknown.
+	if ssh, raw, ok := sshAt(root); ok {
+		p.SSH = ssh
 		p.Raw = append(p.Raw, raw...)
+	} else if root != "" {
+		p.SSH.Present = sshdInstalledAt(root)
 	} else if _, err := exec.LookPath("sshd"); err == nil {
 		p.SSH.Present = true
 	}
 
-	p.Updates = pendingUpdates(ctx)
-	p.Firewall = firewallState(ctx)
-	if p.Firewall.Tool != "" {
+	if root == "" {
+		p.Updates = pendingUpdates(ctx)
+		p.Firewall = firewallState(ctx)
+	} else {
+		p.Updates = pendingUpdatesFromHostFiles(root)
+		p.Firewall = firewallFromHostFiles(root)
+	}
+	if p.Firewall.Tool != "" && p.Firewall.Active != nil {
 		state := "inactive"
-		if p.Firewall.Active != nil && *p.Firewall.Active {
+		if *p.Firewall.Active {
 			state = "active"
 		}
 		p.Raw = append(p.Raw, p.Firewall.Tool+" "+state)
 	}
 	return p
-}
-
-func osName() string {
-	b, err := os.ReadFile("/etc/os-release")
-	if err != nil {
-		return "Linux"
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "PRETTY_NAME=") {
-			return strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), `"`)
-		}
-	}
-	return "Linux"
 }
 
 type procInfo struct {
@@ -101,9 +92,9 @@ type procTable struct {
 
 // processesByInode walks /proc: each process's name and uid, and which socket inodes it holds. The
 // agent's own user can't read other users' fd folders; those sockets just have no process name.
-func processesByInode() procTable {
+func processesByInode(procDir string) procTable {
 	t := procTable{byInode: map[string]procInfo{}}
-	entries, err := os.ReadDir("/proc")
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
 		return t
 	}
@@ -111,7 +102,7 @@ func processesByInode() procTable {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		dir := "/proc/" + e.Name()
+		dir := procDir + "/" + e.Name()
 		comm, err := os.ReadFile(dir + "/comm")
 		if err != nil {
 			continue
@@ -156,6 +147,20 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// pendingUpdatesFromHostFiles: in a container the image's package manager isn't the host's, so only
+// the host's own summary file is read (Ubuntu writes it); otherwise updates are unknown.
+func pendingUpdatesFromHostFiles(root string) updatesPosture {
+	u := updatesPosture{Packages: []string{}}
+	if b, err := os.ReadFile(root + "/var/lib/update-notifier/updates-available"); err == nil {
+		if sec, total, ok := parseUpdateNotifier(string(b)); ok {
+			u.Security, u.Total, u.Tool = &sec, &total, "apt"
+			return u
+		}
+	}
+	u.Error = "Pending updates are checked when the agent runs on the server itself, not in a container"
+	return u
+}
+
 // pendingUpdates asks the package manager what it would upgrade, without upgrading anything.
 func pendingUpdates(ctx context.Context) updatesPosture {
 	u := updatesPosture{Packages: []string{}}
@@ -192,9 +197,8 @@ func pendingUpdates(ctx context.Context) updatesPosture {
 
 // firewallState: ufw's config file, then firewalld and nftables through systemd.
 func firewallState(ctx context.Context) firewallPosture {
-	if b, err := os.ReadFile("/etc/ufw/ufw.conf"); err == nil {
-		on := strings.Contains(strings.ToLower(string(b)), "enabled=yes")
-		return firewallPosture{Tool: "ufw", Active: &on}
+	if fw, ok := ufwAt(""); ok {
+		return fw
 	}
 	for _, unit := range []string{"firewalld", "nftables", "iptables"} {
 		out, _ := run(ctx, "systemctl", "is-active", unit)

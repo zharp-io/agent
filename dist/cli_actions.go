@@ -17,7 +17,11 @@ package main
 // root-block, root-run, root-service and root-reboot are not for people: they are what sudoers lets the agent's user run as
 // root, and they re-check everything before running (zharpexporter/actions_root.go).
 //
-// Linux only for now. Windows and macOS agents advertise actions as off.
+// On Windows (cli_actions_windows.go) enable writes %ProgramData%\Zharp\actions.enabled and an
+// example actions.yaml, both changeable by Administrators and SYSTEM only, makes the server's key
+// pair in a state folder only they can open, and restarts the service; the agent runs as
+// LocalSystem, so there is no sudoers entry and no zharp-actions user. macOS agents advertise
+// actions as off.
 
 import (
 	"fmt"
@@ -45,6 +49,12 @@ func cliActions() {
 	if len(args) == 0 {
 		actionsUsage()
 		os.Exit(2)
+	}
+	if runtime.GOOS == "windows" {
+		if run, ok := map[string]func(){"enable": actionsEnableWindows, "disable": actionsDisableWindows, "status": actionsStatusWindows}[args[0]]; ok {
+			run()
+			return
+		}
 	}
 	switch args[0] {
 	case "enable":
@@ -85,7 +95,11 @@ func cliActions() {
 
 func actionsUsage() {
 	fmt.Println()
-	fmt.Println("  Usage: sudo zharp-collector actions enable|disable|status")
+	if runtime.GOOS == "windows" {
+		fmt.Println("  Usage (PowerShell as Administrator): zharp-collector actions enable|disable|status")
+	} else {
+		fmt.Println("  Usage: sudo zharp-collector actions enable|disable|status")
+	}
 	fmt.Println()
 	fmt.Println("    enable    Let people run actions on this server from Zharp (restart a container or a")
 	fmt.Println("              service, block IPs, isolate the server, custom actions from /etc/zharp/actions.yaml).")
@@ -115,7 +129,7 @@ func exitRoot(code int, err error) {
 
 func actionsNeedLinuxRoot() {
 	if runtime.GOOS != "linux" {
-		fmt.Fprintln(os.Stderr, "  [!] Actions run on Linux servers only for now.")
+		fmt.Fprintln(os.Stderr, "  [!] Actions run on Linux and Windows servers for now; macOS is coming.")
 		os.Exit(1)
 	}
 	if os.Geteuid() != 0 {
@@ -214,7 +228,7 @@ func actionsDisable() {
 func actionsStatus() {
 	fmt.Println()
 	if runtime.GOOS != "linux" {
-		uiInfo("Actions run on Linux servers only for now: off on this machine.")
+		uiInfo("Actions run on Linux and Windows servers for now (macOS is coming): off on this machine.")
 		fmt.Println()
 		return
 	}
@@ -313,7 +327,11 @@ func prepareActionsLogDir() error {
 
 func restartForActions() {
 	if err := svcRestart(); err != nil {
-		uiWarn("Couldn't restart the service (" + err.Error() + "); run: sudo zharp-collector restart")
+		hint := "sudo zharp-collector restart"
+		if runtime.GOOS == "windows" {
+			hint = "Restart-Service " + zharpexporter.WindowsServiceName
+		}
+		uiWarn("Couldn't restart the service (" + err.Error() + "); run: " + hint)
 		return
 	}
 	uiOK("Service restarted.")

@@ -123,11 +123,16 @@ func svcUninstall() error {
 
 // svcRestart stops then starts the Windows service. Windows stops a service asynchronously, and a
 // start sent while it's still stopping fails (1056: already running), so the stop is waited for.
+// The start is waited for too: until the collector runs, the service accepts no stop, so a
+// Restart-Service straight after would fail (Cannot stop ZharpCollector).
 func svcRestart() error {
 	exec.Command("sc.exe", "stop", winSvcName).Run() //nolint:errcheck
 	waitForServiceState("STOPPED", 30*time.Second)
 	if out, err := exec.Command("sc.exe", "start", winSvcName).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if !waitForServiceState("RUNNING", 60*time.Second) {
+		return fmt.Errorf("it is still starting after 60 s; check with Get-Service %s", winSvcName)
 	}
 	return nil
 }

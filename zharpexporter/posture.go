@@ -9,6 +9,9 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -130,6 +133,112 @@ func (p *postureReporter) tick(ctx context.Context, post poster) {
 			p.logger.Debug("security posture not sent", zap.Error(err))
 		}
 	}()
+}
+
+/* ── The host's files (platform-neutral, tested) ───────────────────────────────────────────── */
+
+// hostRootFrom is where the host's file system is when the agent runs in a container. The Docker,
+// Swarm and Kubernetes deploy files mount the host at /hostfs and set HOST_ETC=/hostfs/etc, which
+// OS detection already reads, so the root is HOST_ETC's parent. Natively (HOST_ETC unset or /etc)
+// it's "" and files are read where they are.
+func hostRootFrom(hostEtc string) string {
+	etc := strings.TrimSpace(hostEtc)
+	if etc == "" {
+		return ""
+	}
+	etc = path.Clean(etc)
+	if etc == "/etc" || path.Base(etc) != "etc" {
+		return ""
+	}
+	if root := path.Dir(etc); root != "/" && root != "." {
+		return root
+	}
+	return ""
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// osNameAt reads PRETTY_NAME from the host's os-release; "" when it can't be read.
+func osNameAt(root string) string {
+	for _, f := range []string{root + "/etc/os-release", root + "/usr/lib/os-release"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "PRETTY_NAME=") {
+				return strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "PRETTY_NAME=")), `"`)
+			}
+		}
+		return "Linux"
+	}
+	return ""
+}
+
+// sshAt reads the host's sshd_config and its drop-ins. read is false when there's no config to read.
+func sshAt(root string) (s sshPosture, raw []string, read bool) {
+	b, err := os.ReadFile(root + "/etc/ssh/sshd_config")
+	if err != nil {
+		return s, nil, false
+	}
+	s.Present = true
+	text := string(b)
+	// Drop-ins (Ubuntu 22.04+) come first, as sshd reads them through Include.
+	if files, _ := filepath.Glob(root + "/etc/ssh/sshd_config.d/*.conf"); len(files) > 0 {
+		sort.Strings(files)
+		var parts []string
+		for _, f := range files {
+			if d, err := os.ReadFile(f); err == nil {
+				parts = append(parts, string(d))
+			}
+		}
+		text = strings.Join(parts, "\n") + "\n" + text
+	}
+	pa, permitRoot, port, raw := parseSSHDConfig(text)
+	if pa == nil {
+		yes := true // sshd's default
+		pa = &yes
+	}
+	s.PasswordAuth, s.PermitRootLogin, s.Port = pa, permitRoot, port
+	return s, raw, true
+}
+
+// sshdInstalledAt: the host has an SSH server binary, though its config couldn't be read.
+func sshdInstalledAt(root string) bool {
+	return exists(root+"/usr/sbin/sshd") || exists(root+"/usr/bin/sshd") || exists(root+"/sbin/sshd")
+}
+
+// ufwAt reads ufw's own config file: the one firewall whose state is in a file.
+func ufwAt(root string) (firewallPosture, bool) {
+	b, err := os.ReadFile(root + "/etc/ufw/ufw.conf")
+	if err != nil {
+		return firewallPosture{}, false
+	}
+	on := strings.Contains(strings.ToLower(string(b)), "enabled=yes")
+	return firewallPosture{Tool: "ufw", Active: &on}, true
+}
+
+// firewallFromHostFiles is the firewall as far as the host's files tell, for an agent in a
+// container (it can't ask the host's systemd): ufw's config, else a firewall service enabled to
+// start at boot. Unknown (Active nil) when the host's /etc can't be read at all.
+func firewallFromHostFiles(root string) firewallPosture {
+	if fw, ok := ufwAt(root); ok {
+		return fw
+	}
+	if !exists(root + "/etc") {
+		return firewallPosture{}
+	}
+	for _, unit := range []string{"firewalld", "nftables", "iptables", "netfilter-persistent"} {
+		if wants, _ := filepath.Glob(root + "/etc/systemd/system/*.wants/" + unit + ".service"); len(wants) > 0 {
+			on := true
+			return firewallPosture{Tool: unit, Active: &on}
+		}
+	}
+	off := false
+	return firewallPosture{Active: &off}
 }
 
 /* ── Parsers (platform-neutral, tested) ─────────────────────────────────────────────────────── */

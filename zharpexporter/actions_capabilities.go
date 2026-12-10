@@ -3,8 +3,10 @@ package zharpexporter
 // Which built-ins can run where this agent runs. An agent installed on the server (install.sh)
 // has sudo, the root helper and systemd; an agent in a container (Docker, Swarm, ECS, a
 // Kubernetes DaemonSet) has none of them, only the APIs it was given: the Docker socket, or the
-// cluster's API with its service account. Built-ins that can't work here aren't advertised, so
-// Zharp never shows a Reboot or a Restart service that would only fail.
+// cluster's API with its service account. A Windows agent runs as LocalSystem and has the
+// Service Control Manager, Windows Firewall and Docker's named pipe when Docker runs. Built-ins
+// that can't work here aren't advertised, so Zharp never shows a Reboot or a Restart service
+// that would only fail (and a Windows agent has no Isolate server to show: builtinsFor).
 
 import (
 	"net/url"
@@ -26,17 +28,25 @@ var inContainer = func() bool {
 }
 
 // rootActionsAvailable: the root helper can run (services, firewall, reboot, custom actions as
-// another user). It goes through sudo on the server, which a container doesn't have.
+// another user). It goes through sudo on the server, which a container doesn't have. On Windows
+// the agent does these itself, so it needs to run elevated (as LocalSystem, the service does).
 var rootActionsAvailable = func() bool {
 	if inContainer() {
 		return false
+	}
+	if onWindows {
+		return processElevated()
 	}
 	_, err := exec.LookPath("sudo")
 	return err == nil
 }
 
-// dockerAvailable: there is a Docker Engine to talk to (the socket exists, or DOCKER_HOST names
-// a plain TCP endpoint).
+// serviceManagerAvailable: there is something to restart services with: systemd, or Windows'
+// Service Control Manager.
+func serviceManagerAvailable() bool { return onWindows || hasSystemd() }
+
+// dockerAvailable: there is a Docker Engine to talk to (the socket or, on Windows, the named pipe
+// exists, or DOCKER_HOST names a plain TCP endpoint).
 var dockerAvailable = func() bool {
 	d := newDockerAPI()
 	if d.err != nil {
@@ -44,16 +54,18 @@ var dockerAvailable = func() bool {
 	}
 	host := strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	if host == "" {
-		host = "unix://" + defaultDockerSocket
+		host = defaultDockerHost()
 	}
 	u, err := url.Parse(host)
 	if err != nil {
 		return false
 	}
-	if u.Scheme != "unix" {
-		return true
+	switch u.Scheme {
+	case "unix":
+		_, err = os.Stat(u.Path)
+	case "npipe":
+		return pipeExists(dockerPipePath(u))
 	}
-	_, err = os.Stat(u.Path)
 	return err == nil
 }
 
@@ -74,7 +86,7 @@ func runnableHere(list []actionDef, kube bool) []actionDef {
 					continue
 				}
 			case targetService:
-				if !root || !hasSystemd() {
+				if !root || !serviceManagerAvailable() {
 					continue
 				}
 			case targetServer:

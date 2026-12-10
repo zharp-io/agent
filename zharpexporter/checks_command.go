@@ -364,7 +364,6 @@ func runCommand(ctx context.Context, def commandDef, timeout time.Duration) chec
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, def.argv[0], def.argv[1:]...)
-	killGroupOnCancel(cmd)
 	cmd.Env = commandEnv(def.ID)
 	cmd.Stdin = nil
 	stdout := &limitBuffer{limit: maxCommandStdout}
@@ -372,7 +371,7 @@ func runCommand(ctx context.Context, def commandDef, timeout time.Duration) chec
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 2 * time.Second
 	start := time.Now()
-	err := cmd.Run()
+	err := runGroup(cmd)
 	ms := float64(time.Since(start).Microseconds()) / 1000
 	code := -1
 	if cmd.ProcessState != nil {

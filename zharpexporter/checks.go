@@ -181,6 +181,8 @@ func (c *checkRunner) loop(ctx context.Context) {
 		c.runDue(ctx)
 		c.flush(ctx)
 		c.actions.flush(ctx)
+		// Windows Firewall blocks don't expire on their own (actions_winfw.go).
+		c.actions.expireBlocks()
 		c.posture.tick(ctx, c.post)
 		select {
 		case <-ctx.Done():

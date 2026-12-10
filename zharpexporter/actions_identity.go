@@ -26,9 +26,6 @@ import (
 	"time"
 )
 
-// DefaultActionsKeyFile is where the private key lives on Linux.
-const DefaultActionsKeyFile = "/var/lib/zharp-collector/actions-key"
-
 const (
 	resultContext = "zharp-action-result-v1\n"
 	keyFileHeader = "# Zharp actions key of this server. Private: never share or copy it. Deleting it makes a new one, which Zharp flags until an Owner or Admin accepts it.\n"

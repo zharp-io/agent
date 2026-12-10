@@ -269,7 +269,6 @@ func RootRun(id string, args []string) (int, error) {
 // minimal environment (sudo has already reset the caller's).
 func runInheritAs(ctx context.Context, argv []string, u *user.User) (int, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	killGroupOnCancel(cmd)
 	if err := runAsUser(cmd, u); err != nil {
 		return 1, err
 	}
@@ -277,7 +276,7 @@ func runInheritAs(ctx context.Context, argv []string, u *user.User) (int, error)
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/", "USER=" + u.Username, "LOGNAME=" + u.Username, "LANG=C.UTF-8"}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := runGroup(cmd)
 	code := -1
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
@@ -293,10 +292,9 @@ func runInheritAs(ctx context.Context, argv []string, u *user.User) (int, error)
 
 func runInherit(ctx context.Context, argv []string) (int, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	killGroupOnCancel(cmd)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := runGroup(cmd)
 	code := -1
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
