@@ -462,6 +462,9 @@ func buildArgv(def actionDef, p actionParams, self, nft string) ([]string, error
 	if onWindows {
 		return buildWindowsArgv(def, p)
 	}
+	if onMac {
+		return buildMacArgv(def, p)
+	}
 	if !def.Builtin {
 		if len(def.argv) == 0 {
 			return nil, errors.New("no command")
@@ -488,6 +491,24 @@ func buildArgv(def actionDef, p actionParams, self, nft string) ([]string, error
 		return []string{"sudo", "-n", self, "actions", "root-reboot"}, nil
 	}
 	return nil, fmt.Errorf("no command for %q", def.ID)
+}
+
+// buildMacArgv is the argv of the macOS actions that run a program: custom actions (the runner
+// runs them as their run_as user itself, runArgvAs) and reboot-server. The agent is root, so
+// nothing goes through sudo. Services go through launchctl (actions_launchd.go) and Block IPs
+// through pfctl (actions_pf.go).
+func buildMacArgv(def actionDef, p actionParams) ([]string, error) {
+	if !def.Builtin {
+		if len(def.argv) == 0 {
+			return nil, errors.New("no command")
+		}
+		return fillArgv(def.argv, p.Custom), nil
+	}
+	if def.ID == "reboot-server" {
+		// shutdown's smallest delay is a minute; the result reaches Zharp well before.
+		return []string{"/sbin/shutdown", "-r", "+1", "Reboot asked for from Zharp"}, nil
+	}
+	return nil, fmt.Errorf("no command for %q on macOS", def.ID)
 }
 
 // NftPath is where nft lives. sudoers needs the full path, and the runner uses the same one.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"time"
 )
 
@@ -15,9 +16,8 @@ import (
 
 var errNotWindows = errors.New("this runs on Windows only")
 
-func processElevated() bool { return false }
-
-func securePrivateDir(string) error { return errNotWindows }
+// processElevated: the agent runs as root (the macOS LaunchDaemon does).
+func processElevated() bool { return os.Geteuid() == 0 }
 
 func dialPipe(context.Context, string) (net.Conn, error) { return nil, errNotWindows }
 
