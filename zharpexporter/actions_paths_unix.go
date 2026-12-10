@@ -2,8 +2,8 @@
 
 package zharpexporter
 
-// Where actions keep their files on Linux (and macOS, which doesn't run actions yet).
-// `zharp-collector actions enable` puts them there: root-owned, readable by the agent's user.
+// Where actions keep their files on Linux and macOS. `zharp-collector actions enable` puts them
+// there: root-owned, readable by the agent's user (on macOS the agent is root itself).
 const (
 	ActionsDir    = "/etc/zharp"
 	ActionsFile   = ActionsDir + "/actions.yaml"
@@ -19,6 +19,7 @@ const (
 	DefaultActionsKeyFile   = ActionsStateDir + "/actions-key"
 	DefaultActionsStateFile = ActionsStateDir + "/actions-state.json"
 	DefaultActionsLogFile   = "/var/log/zharp/actions.log"
-	// DefaultActionsBlocksFile is only used on Windows: nft expires Linux blocks itself.
-	DefaultActionsBlocksFile = ""
+	// DefaultActionsBlocksFile is only used on macOS here (pf has no per-address expiry, so the
+	// agent keeps each block's end): nft expires Linux blocks itself.
+	DefaultActionsBlocksFile = ActionsStateDir + "/blocked-ips.json"
 )

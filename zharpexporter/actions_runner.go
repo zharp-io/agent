@@ -91,9 +91,11 @@ type actionRunner struct {
 	hostname string
 	enabled  func() bool
 	exec     execFunc
-	now      func() time.Time
-	self     string
-	nft      string
+	// execAs runs a macOS custom action as its run_as user (root or another account).
+	execAs execAsFunc
+	now    func() time.Time
+	self   string
+	nft    string
 	// send posts one result; set by the check runner.
 	send func(ctx context.Context, r actionResult) error
 
@@ -105,7 +107,8 @@ type actionRunner struct {
 	k8sErr  error
 	// systemd says whether this host runs systemd (service actions and the services list).
 	systemd func() bool
-	// blocks are the Windows Firewall blocks and when they end (Windows only, actions_winfw.go).
+	// blocks are the Windows Firewall or pf blocks and when they end (Windows and macOS,
+	// actions_winfw.go, actions_pf.go).
 	blocks *blockList
 	// settle is how long to wait for a started container's first log lines.
 	settle time.Duration
@@ -150,14 +153,14 @@ type actionRunner struct {
 func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRunner {
 	a := &actionRunner{
 		reg: newActionRegistry(cfg.ActionsFile), logger: logger, hostname: hostname,
-		enabled: ActionsEnabled, exec: runArgv, now: time.Now,
+		enabled: ActionsEnabled, exec: runArgv, execAs: runArgvAs, now: time.Now,
 		self: SelfPath(), nft: NftPath(),
 		docker: newDockerAPI(), k8sLoad: loadK8s, systemd: hasSystemd, settle: 2 * time.Second,
 		metricsSettle: defaultMetricsSettle,
-		keyFile: cfg.ActionsKeyFile,
-		seen:  map[int64]time.Time{},
-		slots: make(chan struct{}, maxConcurrentRuns),
-		keyFP: apiKeyFingerprint(cfg.APIKey),
+		keyFile:       cfg.ActionsKeyFile,
+		seen:          map[int64]time.Time{},
+		slots:         make(chan struct{}, maxConcurrentRuns),
+		keyFP:         apiKeyFingerprint(cfg.APIKey),
 	}
 	src := strings.TrimSpace(cfg.ActionsPublicKey)
 	if src == "" {
@@ -173,7 +176,7 @@ func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRu
 		a.pinned = keys
 	}
 	stateFile, logFile := cfg.ActionsStateFile, cfg.ActionsLogFile
-	if runtime.GOOS == "linux" || onWindows {
+	if runtime.GOOS == "linux" || onWindows || onMac {
 		if a.keyFile == "" {
 			a.keyFile = DefaultActionsKeyFile
 		}
@@ -184,12 +187,13 @@ func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRu
 			logFile = DefaultActionsLogFile
 		}
 	}
-	if onWindows {
+	if onWindows || onMac {
 		a.blocks = newBlockList(DefaultActionsBlocksFile)
-		// The key, the state and the log: Administrators and SYSTEM only, before anything is read.
+		// The key, the state and the log: Administrators and SYSTEM (root on macOS) only, before
+		// anything is read.
 		if a.enabled() {
 			if err := securePrivateDir(ActionsStateDir); err != nil {
-				logger.Warn("actions: can't close the actions state folder to everyone but Administrators and SYSTEM", zap.String("dir", ActionsStateDir), zap.Error(err))
+				logger.Warn("actions: can't close the actions state folder to everyone but the server's administrators", zap.String("dir", ActionsStateDir), zap.Error(err))
 			}
 		}
 	}
@@ -413,7 +417,7 @@ type checked struct {
 func (a *actionRunner) check(r actionRun) (checked, string) {
 	var c checked
 	if !actionsSupported() {
-		return c, "Actions run on Linux and Windows servers only"
+		return c, "Actions run on Linux, Windows and macOS servers only"
 	}
 	if !a.enabled() {
 		return c, "Actions are turned off on this server (" + actionsEnableHint() + ")"
@@ -632,6 +636,12 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 	if service && onWindows {
 		return a.runWindowsService(ctx, def, p, &res, step, finish, timedOut)
 	}
+	if service && onMac {
+		return a.runMacService(ctx, def, p, &res, step, finish, timedOut)
+	}
+	if onMac && def.Builtin && (def.ID == "block-ips" || def.ID == "unblock-ips") && a.blocks != nil {
+		return a.runMacBlock(ctx, def, p, &res, step, finish, timedOut)
+	}
 	if fw := a.firewallLock(def); fw != nil {
 		defer fw.Unlock()
 	}
@@ -647,7 +657,15 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 	}
 
 	ran := a.now()
-	out, code, runErr := a.exec(ctx, argv, true, maxCaptureBytes)
+	var out []byte
+	var code int
+	var runErr error
+	if onMac && !def.Builtin {
+		// The agent is root: it switches to run_as itself, with a clean environment.
+		out, code, runErr = a.execAs(ctx, def.RunAs, argv, true, maxCaptureBytes)
+	} else {
+		out, code, runErr = a.exec(ctx, argv, true, maxCaptureBytes)
+	}
 	res.Output = tailUTF8(out, maxOutputBytes)
 	if code >= 0 {
 		res.ExitCode = &code
@@ -763,6 +781,9 @@ func doneText(def actionDef, p actionParams) string {
 		until := "until removed"
 		if p.BlockHours > 0 {
 			until = fmt.Sprintf("for %d hours", p.BlockHours)
+			if p.BlockHours == 1 {
+				until = "for 1 hour"
+			}
 		}
 		if len(p.IPs) == 1 {
 			return "Blocked " + p.IPs[0] + " " + until
@@ -958,7 +979,11 @@ func runArgv(ctx context.Context, argv []string, tail bool, limit int) ([]byte, 
 	if len(argv) == 0 {
 		return nil, -1, errors.New("empty command")
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	return runCmd(exec.CommandContext(ctx, argv[0], argv[1:]...), tail, limit)
+}
+
+// runCmd runs a prepared command in its own process group, keeping its output.
+func runCmd(cmd *exec.Cmd, tail bool, limit int) ([]byte, int, error) {
 	out := &limitBuffer{tail: tail, limit: limit}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 2 * time.Second
@@ -967,5 +992,42 @@ func runArgv(ctx context.Context, argv []string, tail bool, limit int) ([]byte, 
 	if cmd.ProcessState != nil {
 		code = cmd.ProcessState.ExitCode()
 	}
+	// The command succeeded, but something it started in the background (shutdown -r +1 waits
+	// there for its minute) still holds its output open: that's not a failure.
+	if code == 0 && errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	return out.buf.Bytes(), code, err
+}
+
+// execAsFunc runs argv as runAs (root, or an account looked up on the server); otherwise as execFunc.
+type execAsFunc func(ctx context.Context, runAs string, argv []string, tail bool, limit int) ([]byte, int, error)
+
+// runArgvAs runs a custom action as its run_as user, from /, with a minimal environment (none of
+// the agent's: its API key stays with it), in its own process group, killed whole at the timeout.
+func runArgvAs(ctx context.Context, runAs string, argv []string, tail bool, limit int) ([]byte, int, error) {
+	if len(argv) == 0 {
+		return nil, -1, errors.New("empty command")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	name, home := "root", "/var/root"
+	if runAs != "root" {
+		u, err := lookupMacUser(runAs)
+		if err != nil {
+			if runAs == ActionsUser {
+				return nil, -1, fmt.Errorf("the %s user doesn't exist on this Mac (sudo zharp-collector actions enable creates it)", ActionsUser)
+			}
+			return nil, -1, fmt.Errorf("run_as %s: no such user on this Mac", runAs)
+		}
+		if u.Uid == "0" {
+			return nil, -1, fmt.Errorf("run_as %s is root; write run_as: root to mean that", runAs)
+		}
+		if err := runAsUser(cmd, u); err != nil {
+			return nil, -1, err
+		}
+		name, home = u.Username, "/"
+	}
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "USER=" + name, "LOGNAME=" + name, "LANG=en_US.UTF-8"}
+	return runCmd(cmd, tail, limit)
 }

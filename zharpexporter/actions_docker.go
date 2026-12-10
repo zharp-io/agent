@@ -3,7 +3,8 @@ package zharpexporter
 // Container actions through the Docker Engine API on its local socket (no docker CLI): restart
 // and stop ask Docker to send the container's stop signal (SIGTERM unless it sets another) and
 // SIGKILL after the grace period; kill sends SIGKILL; start starts it. Plain net/http with a
-// unix-socket dialer (on Windows, Docker's named pipe); no Docker SDK. DOCKER_HOST may name
+// unix-socket dialer (on Windows, Docker's named pipe; on macOS the socket of the Docker that
+// runs, macDockerSocket); no Docker SDK. DOCKER_HOST may name
 // another unix socket or npipe, or a plain tcp://host:port (TLS is not supported here).
 
 import (
@@ -32,10 +33,43 @@ const (
 // defaultDockerHost is where Docker listens when DOCKER_HOST doesn't say: its socket, or on
 // Windows its named pipe.
 func defaultDockerHost() string {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return defaultDockerPipe
+	case "darwin":
+		return "unix://" + macDockerSocket()
 	}
 	return "unix://" + defaultDockerSocket
+}
+
+// macUsersDir is where macOS keeps people's home folders; tests point it elsewhere.
+var macUsersDir = "/Users"
+
+// macDockerSocket is the Docker socket on a Mac: /var/run/docker.sock when there is one (Docker
+// Desktop's "allow the default socket", or a daemon run as root); otherwise the socket of the
+// Docker the person signed in at the screen runs (Docker Desktop, OrbStack or Colima, in their
+// home folder), only when that person owns it.
+func macDockerSocket() string {
+	if _, err := os.Stat(defaultDockerSocket); err == nil {
+		return defaultDockerSocket
+	}
+	uid := consoleUID()
+	if uid < 0 {
+		return defaultDockerSocket
+	}
+	homes, _ := os.ReadDir(macUsersDir)
+	for _, h := range homes {
+		if !h.IsDir() {
+			continue
+		}
+		for _, rel := range []string{".docker/run/docker.sock", ".orbstack/run/docker.sock", ".colima/default/docker.sock"} {
+			p := macUsersDir + "/" + h.Name() + "/" + rel
+			if fileOwner(p) == uid {
+				return p
+			}
+		}
+	}
+	return defaultDockerSocket
 }
 
 // dockerPipePath turns npipe:////./pipe/docker_engine into \\.\pipe\docker_engine.
@@ -61,9 +95,15 @@ func newDockerAPI() *dockerAPI {
 	switch u.Scheme {
 	case "unix":
 		sock := u.Path
+		// On a Mac without DOCKER_HOST, the socket follows whoever is signed in: found again at
+		// each connection.
+		macDefault := runtime.GOOS == "darwin" && strings.TrimSpace(os.Getenv("DOCKER_HOST")) == ""
 		tr := &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer
+				if macDefault {
+					return d.DialContext(ctx, "unix", macDockerSocket())
+				}
 				return d.DialContext(ctx, "unix", sock)
 			},
 			MaxIdleConns:    2,

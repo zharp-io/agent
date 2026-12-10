@@ -10,10 +10,13 @@ package zharpexporter
 // exec (never a shell) and reports back. Off unless the server's owner turned it on with
 // `sudo zharp-collector actions enable` (or ZHARP_ACTIONS=1 at install).
 //
-// Linux and Windows. On Windows the agent runs as LocalSystem and does the root actions itself:
-// services through the Service Control Manager, Block IPs with Windows Firewall rules, reboot
-// with shutdown.exe, custom actions from %ProgramData%\Zharp\actions.yaml (actions_windows.go).
-// Isolate server stays Linux-only. macOS agents advertise enabled:false and refuse every run.
+// Linux, Windows and macOS. On Windows the agent runs as LocalSystem and does the root actions
+// itself: services through the Service Control Manager, Block IPs with Windows Firewall rules,
+// reboot with shutdown.exe, custom actions from %ProgramData%\Zharp\actions.yaml
+// (actions_windows.go). On macOS it runs as root (a LaunchDaemon) and does them itself too:
+// daemons in /Library/LaunchDaemons through launchctl (actions_launchd.go), Block IPs in a pf
+// anchor (actions_pf.go), reboot with shutdown -r +1, custom actions from /etc/zharp/actions.yaml.
+// Isolate server stays Linux-only.
 
 import (
 	"errors"
@@ -80,27 +83,39 @@ const (
 	targetService    = "service"
 )
 
-// onWindows picks the Windows built-ins and rules (actions_windows.go). A variable so the shared
-// tests can describe the Linux agent on any system, and the Windows tests the Windows one.
-var onWindows = runtime.GOOS == "windows"
+// onWindows picks the Windows built-ins and rules (actions_windows.go), onMac the macOS ones
+// (actions_launchd.go, actions_pf.go). Variables so the shared tests can describe the Linux agent
+// on any system, and the Windows and macOS tests their own.
+var (
+	onWindows = runtime.GOOS == "windows"
+	onMac     = runtime.GOOS == "darwin"
+)
 
 // SystemRunAs is who everything runs as on Windows: the agent's own account.
 const SystemRunAs = "LocalSystem"
 
+// MacRunAs is who the built-ins run as on macOS: the agent's LaunchDaemon runs as root.
+const MacRunAs = "root"
+
 // builtinActions is the table in the spec, for this system (builtinsFor).
-var builtinActions = builtinsFor(onWindows)
+var builtinActions = builtinsFor(runtime.GOOS)
 
 // builtinsFor is the table in the spec. Command is the advertised description and says what
 // really runs; containers go through the Docker Engine API on its socket (a named pipe on
 // Windows) and Kubernetes through its API (actions_docker.go, actions_k8s.go). On Linux systemd
 // goes through systemctl via the root helper (actions_systemd.go) and the firewall through nft;
 // on Windows services go through the Service Control Manager, the firewall through Windows
-// Firewall rules in the Zharp group (actions_winfw.go), and there is no Isolate server. Nothing
-// is built from a string.
-func builtinsFor(windows bool) []actionDef {
+// Firewall rules in the Zharp group (actions_winfw.go), and there is no Isolate server. On macOS
+// (goos "darwin") daemons go through launchctl, the firewall through a pf anchor, and there is no
+// Isolate server either. Nothing is built from a string.
+func builtinsFor(goos string) []actionDef {
+	windows, mac := goos == "windows", goos == "darwin"
 	containers := "Docker API"
-	if windows {
+	switch {
+	case windows:
 		containers = `Docker API (\\.\pipe\docker_engine)`
+	case mac:
+		containers = "Docker API (/var/run/docker.sock, or Docker Desktop's socket for the signed-in user)"
 	}
 	list := []actionDef{
 		{ID: "restart-container", Label: "Restart container", Target: targetContainer, Command: containers + ": POST /containers/<name>/restart?t=<grace> (SIGTERM, SIGKILL after the grace period)", RunAs: AgentRunAs, TimeoutSec: 60, Approval: "none"},
@@ -120,6 +135,15 @@ func builtinsFor(windows bool) []actionDef {
 			actionDef{ID: "unblock-ips", Label: "Unblock IPs", Target: targetServer, Command: "powershell Remove-NetFirewallRule -Name Zharp-Block-<ip>, for each address", RunAs: SystemRunAs, TimeoutSec: 60, Approval: "none"},
 			actionDef{ID: "reboot-server", Label: "Reboot server", Target: targetServer, Command: `shutdown /r /t 15 /c "Reboot asked for from Zharp" (15 s after the result is sent)`, RunAs: SystemRunAs, TimeoutSec: 30, Approval: "second-person"},
 		)
+	} else if mac {
+		list = append(list,
+			actionDef{ID: "restart-service", Label: "Restart service", Target: targetService, Command: "launchctl kickstart -k system/<label> (a daemon from /Library/LaunchDaemons; launchctl bootstrap first if it isn't loaded)", RunAs: MacRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "stop-service", Label: "Stop service", Target: targetService, Command: "launchctl bootout system/<label> (unloaded until Start service or the next boot)", RunAs: MacRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "start-service", Label: "Start service", Target: targetService, Command: "launchctl bootstrap system /Library/LaunchDaemons/<plist>, then launchctl kickstart system/<label>", RunAs: MacRunAs, TimeoutSec: 90, Approval: "none"},
+			actionDef{ID: "block-ips", Label: "Block IPs", Target: targetServer, Command: "pfctl -a " + PfAnchor + " -t " + PfTable + " -T add <ips> (rules in " + PfRulesFile + "; pf turned on with pfctl -E if it is off; 24 hours unless hours is set, then the agent removes them; 0 = until removed)", RunAs: MacRunAs, TimeoutSec: 30, Approval: "admins"},
+			actionDef{ID: "unblock-ips", Label: "Unblock IPs", Target: targetServer, Command: "pfctl -a " + PfAnchor + " -t " + PfTable + " -T delete <ips>", RunAs: MacRunAs, TimeoutSec: 30, Approval: "none"},
+			actionDef{ID: "reboot-server", Label: "Reboot server", Target: targetServer, Command: `shutdown -r +1 "Reboot asked for from Zharp" (a minute after the result is sent)`, RunAs: MacRunAs, TimeoutSec: 30, Approval: "second-person"},
+		)
 	} else {
 		list = append(list,
 			actionDef{ID: "restart-service", Label: "Restart service", Target: targetService, Command: "systemctl restart <unit>", RunAs: "root", TimeoutSec: 90, Approval: "none"},
@@ -137,18 +161,24 @@ func builtinsFor(windows bool) []actionDef {
 		if windows && list[i].RunAs == AgentRunAs {
 			list[i].RunAs = SystemRunAs
 		}
+		if mac && list[i].RunAs == AgentRunAs {
+			list[i].RunAs = MacRunAs
+		}
 	}
 	return list
 }
 
-// actionsSupported: Linux and Windows. macOS agents advertise enabled:false.
-// A variable so tests on other systems can run these paths.
-var actionsSupported = func() bool { return runtime.GOOS == "linux" || runtime.GOOS == "windows" }
+// actionsSupported: Linux, Windows and macOS. A variable so tests on other systems can run these
+// paths.
+var actionsSupported = func() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+}
 
 // actionsFileTrusted refuses the marker, actions.yaml or actions-targets when someone other than
 // the server's administrators could have written it. On Windows the agent runs everything as
 // LocalSystem and users can create files under ProgramData, so it checks (Administrators or
-// SYSTEM own it, only they may write it); on Linux root owns /etc/zharp and the root helper
+// SYSTEM own it, only they may write it); on macOS the agent runs as root, so the files must be
+// owned by root and writable by nobody else; on Linux root owns /etc/zharp and the root helper
 // re-checks actions.yaml itself (actions_owner_*.go). A variable so tests can use their own files.
 var actionsFileTrusted = checkActionsFileTrusted
 
@@ -310,6 +340,17 @@ func validateCustom(e customAction) (actionDef, error) {
 	d.argv = argv
 	d.Command = strings.Join(argv, " ")
 	switch r := strings.TrimSpace(e.RunAs); {
+	case onMac:
+		switch {
+		case r == "":
+			d.RunAs = ActionsUser
+		case r == AgentUser || r == AgentRunAs:
+			return d, fmt.Errorf("run_as %q: on macOS the agent runs as root; write run_as: root, or leave run_as out to run as %s", e.RunAs, ActionsUser)
+		case runAsRe.MatchString(r):
+			d.RunAs = r
+		default:
+			return d, fmt.Errorf("run_as must be a user name (zharp-actions, root or another account), not %q", e.RunAs)
+		}
 	case onWindows:
 		if err := checkWindowsProgram(argv); err != nil {
 			return d, err
@@ -628,6 +669,28 @@ const ActionsYAMLExampleWindows = `# Custom actions people can run on this serve
 #   icon: list-restart               # optional lucide icon name
 `
 
+// ActionsYAMLExampleMac is the macOS counterpart (/etc/zharp/actions.yaml, owned by root).
+const ActionsYAMLExampleMac = `# Custom actions people can run on this Mac from Zharp.
+# The agent re-reads this file every minute. Entries with mistakes are skipped and the reason
+# shows in Zharp. The agent runs as root, so it ignores this file unless root owns it and nobody
+# else can write to it (sudo chown root:wheel, sudo chmod 644). Commands run without a shell:
+# "run" is a list of arguments (or one line split on spaces). A {name} placeholder is filled with
+# a value someone picks in Zharp, only if it is declared under params and the value passes its
+# type or list; never through a shell. A run that times out is ended with everything it started.
+#
+# - id: restart-worker               # ^[a-z0-9][a-z0-9-]{1,62}$
+#   label: Restart queue worker
+#   run: ["/bin/launchctl", "kickstart", "-k", "system/com.example.worker{instance}"]
+#   params:
+#     instance: { type: enum, values: ["1", "2", "3"] }   # enum | string (pattern:) | int (min:, max:)
+#   run_as: root                     # zharp-actions (default, no privileges) | root | another
+#                                    # account on this Mac
+#   timeout: 60s                     # at most 10m
+#   approval: none                   # none | admins | second-person
+#   target: server                   # server | container:<name> (which row menu shows it)
+#   icon: list-restart               # optional lucide icon name
+`
+
 // checkWindowsProgram: on Windows a custom action's program is an .exe given by its full path, or
 // PowerShell (powershell or pwsh) told not to load profiles or ask anything.
 func checkWindowsProgram(argv []string) error {
@@ -659,3 +722,9 @@ func checkWindowsProgram(argv []string) error {
 func windowsAbsPath(p string) bool {
 	return len(p) > 3 && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z') && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
+
+// SecurePrivateDir is securePrivateDir for `zharp-collector actions enable` (Windows and macOS).
+func SecurePrivateDir(dir string) error { return securePrivateDir(dir) }
+
+// ActionsFileTrusted is checkActionsFileTrusted for `zharp-collector actions status`.
+func ActionsFileTrusted(path string) error { return checkActionsFileTrusted(path) }

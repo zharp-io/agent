@@ -4,7 +4,8 @@ package zharpexporter
 // has sudo, the root helper and systemd; an agent in a container (Docker, Swarm, ECS, a
 // Kubernetes DaemonSet) has none of them, only the APIs it was given: the Docker socket, or the
 // cluster's API with its service account. A Windows agent runs as LocalSystem and has the
-// Service Control Manager, Windows Firewall and Docker's named pipe when Docker runs. Built-ins
+// Service Control Manager, Windows Firewall and Docker's named pipe when Docker runs; a macOS agent
+// runs as root and has launchd, pf and Docker's socket when Docker runs. Built-ins
 // that can't work here aren't advertised, so Zharp never shows a Reboot or a Restart service
 // that would only fail (and a Windows agent has no Isolate server to show: builtinsFor).
 
@@ -29,21 +30,22 @@ var inContainer = func() bool {
 
 // rootActionsAvailable: the root helper can run (services, firewall, reboot, custom actions as
 // another user). It goes through sudo on the server, which a container doesn't have. On Windows
-// the agent does these itself, so it needs to run elevated (as LocalSystem, the service does).
+// and macOS the agent does these itself, so it needs to run elevated (as LocalSystem or root, as
+// their services do).
 var rootActionsAvailable = func() bool {
 	if inContainer() {
 		return false
 	}
-	if onWindows {
+	if onWindows || onMac {
 		return processElevated()
 	}
 	_, err := exec.LookPath("sudo")
 	return err == nil
 }
 
-// serviceManagerAvailable: there is something to restart services with: systemd, or Windows'
-// Service Control Manager.
-func serviceManagerAvailable() bool { return onWindows || hasSystemd() }
+// serviceManagerAvailable: there is something to restart services with: systemd, Windows'
+// Service Control Manager, or launchd.
+func serviceManagerAvailable() bool { return onWindows || onMac || hasSystemd() }
 
 // dockerAvailable: there is a Docker Engine to talk to (the socket or, on Windows, the named pipe
 // exists, or DOCKER_HOST names a plain TCP endpoint).

@@ -20,7 +20,7 @@ import (
 func useWindows(t *testing.T) {
 	t.Helper()
 	ow, bl, ft := onWindows, builtinActions, actionsFileTrusted
-	onWindows, builtinActions, actionsFileTrusted = true, builtinsFor(true), checkActionsFileTrusted
+	onWindows, builtinActions, actionsFileTrusted = true, builtinsFor("windows"), checkActionsFileTrusted
 	t.Cleanup(func() { onWindows, builtinActions, actionsFileTrusted = ow, bl, ft })
 }
 

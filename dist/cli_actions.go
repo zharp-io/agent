@@ -20,8 +20,10 @@ package main
 // On Windows (cli_actions_windows.go) enable writes %ProgramData%\Zharp\actions.enabled and an
 // example actions.yaml, both changeable by Administrators and SYSTEM only, makes the server's key
 // pair in a state folder only they can open, and restarts the service; the agent runs as
-// LocalSystem, so there is no sudoers entry and no zharp-actions user. macOS agents advertise
-// actions as off.
+// LocalSystem, so there is no sudoers entry and no zharp-actions user. On macOS
+// (cli_actions_darwin.go) the agent runs as root: enable writes the marker, an example
+// actions.yaml and the pf anchor's rule in /etc/zharp (root-owned), creates the hidden
+// zharp-actions account with dscl, makes the key pair, and restarts the agent; no sudoers entry.
 
 import (
 	"fmt"
@@ -52,6 +54,12 @@ func cliActions() {
 	}
 	if runtime.GOOS == "windows" {
 		if run, ok := map[string]func(){"enable": actionsEnableWindows, "disable": actionsDisableWindows, "status": actionsStatusWindows}[args[0]]; ok {
+			run()
+			return
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if run, ok := map[string]func(){"enable": actionsEnableMac, "disable": actionsDisableMac, "status": actionsStatusMac}[args[0]]; ok {
 			run()
 			return
 		}
@@ -101,8 +109,12 @@ func actionsUsage() {
 		fmt.Println("  Usage: sudo zharp-collector actions enable|disable|status")
 	}
 	fmt.Println()
+	file := "/etc/zharp/actions.yaml"
+	if runtime.GOOS == "windows" {
+		file = zharpexporter.ActionsFile
+	}
 	fmt.Println("    enable    Let people run actions on this server from Zharp (restart a container or a")
-	fmt.Println("              service, block IPs, isolate the server, custom actions from /etc/zharp/actions.yaml).")
+	fmt.Println("              service, block IPs, custom actions from " + file + ").")
 	fmt.Println("              An Admin also has to allow actions on this server in Zharp.")
 	fmt.Println("    disable   Stop allowing actions.")
 	fmt.Println("    status    Show whether actions are allowed.")
@@ -129,7 +141,7 @@ func exitRoot(code int, err error) {
 
 func actionsNeedLinuxRoot() {
 	if runtime.GOOS != "linux" {
-		fmt.Fprintln(os.Stderr, "  [!] Actions run on Linux and Windows servers for now; macOS is coming.")
+		fmt.Fprintln(os.Stderr, "  [!] Actions run on Linux, Windows and macOS servers.")
 		os.Exit(1)
 	}
 	if os.Geteuid() != 0 {
@@ -228,7 +240,7 @@ func actionsDisable() {
 func actionsStatus() {
 	fmt.Println()
 	if runtime.GOOS != "linux" {
-		uiInfo("Actions run on Linux and Windows servers for now (macOS is coming): off on this machine.")
+		uiInfo("Actions run on Linux, Windows and macOS servers: off on this machine.")
 		fmt.Println()
 		return
 	}

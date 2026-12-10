@@ -183,6 +183,10 @@ func (a *actionRunner) expireBlocks() {
 	if b == nil {
 		return
 	}
+	if onMac {
+		a.sweepMacBlocks()
+		return
+	}
 	now := a.now()
 	b.mu.Lock()
 	due := b.lastSweep.IsZero() || now.Sub(b.lastSweep) >= blocksSweepEvery

@@ -13,7 +13,7 @@
 #
 # ZHARP_ACTIONS=1 (or --actions) also lets people run actions on this server from Zharp (restart
 # a container or a service, block IPs, isolate the server...): `zharp-collector actions enable` runs after
-# setup. Linux only; off by default. Turn it off later: sudo zharp-collector actions disable
+# setup. Linux and macOS; off by default. Turn it off later: sudo zharp-collector actions disable
 set -euo pipefail
 
 REPO="zharp-io/agent"
@@ -120,18 +120,15 @@ create_actions_user() {
     echo "  Couldn't create the zharp-actions user; custom actions need it (actions enable tries again)." >&2
 }
 
-# Actions are allowed only when asked for, on Linux, as root, once the service exists.
+# Actions are allowed only when asked for, as root, once the service exists. On a Mac
+# `actions enable` makes the zharp-actions account itself (with dscl).
 enable_actions() {
   case "$ACTIONS" in 1|true|yes|on) ;; *) return 0 ;; esac
-  if [[ "$OS" != "linux" ]]; then
-    echo "  ZHARP_ACTIONS: actions run on Linux servers only for now; skipped." >&2
-    return 0
-  fi
   if [[ "$(id -u)" != "0" ]]; then
     echo "  ZHARP_ACTIONS: needs root. Run: sudo $INSTALL_DIR/zharp-collector actions enable" >&2
     return 0
   fi
-  create_actions_user
+  if [[ "$OS" == "linux" ]]; then create_actions_user; fi
   "$INSTALL_DIR/zharp-collector" actions enable || \
     echo "  Actions were not enabled. Try again: sudo $INSTALL_DIR/zharp-collector actions enable" >&2
 }

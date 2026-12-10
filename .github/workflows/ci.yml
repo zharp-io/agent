@@ -80,6 +80,24 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/smoke.ps1
 
+  mac-actions:
+    name: Actions on macOS (launchd, pf, custom actions)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: dist/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Build the agent and the end-to-end test
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          (cd dist && go build -ldflags="-X main.version=v0.0.0-ci" -o ../zharp-collector .)
+          (cd zharpexporter && go test -c -tags actionse2e -o ../e2e.test .)
+      - name: Enable actions, run them for real, disable
+        run: bash .github/scripts/mac-actions.sh
+
   containers:
     name: Containers (Docker Compose, Kubernetes)
     needs: test

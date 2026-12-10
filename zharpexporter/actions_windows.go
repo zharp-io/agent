@@ -184,8 +184,7 @@ func securePrivateDir(dir string) error {
 	return nil
 }
 
-// SecurePrivateDir is securePrivateDir for `zharp-collector actions enable`.
-func SecurePrivateDir(dir string) error { return securePrivateDir(dir) }
-
-// ActionsFileTrusted is checkActionsFileTrusted for `zharp-collector actions status`.
-func ActionsFileTrusted(path string) error { return checkActionsFileTrusted(path) }
+// lookupMacUser, consoleUID and fileOwner are macOS's (actions_owner_darwin.go).
+func lookupMacUser(name string) (*user.User, error) { return user.Lookup(name) }
+func consoleUID() int                              { return -1 }
+func fileOwner(string) int                         { return -1 }

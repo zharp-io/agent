@@ -12,7 +12,7 @@ import (
 // switch to Windows themselves with useWindows.
 func TestMain(m *testing.M) {
 	onWindows = false
-	builtinActions = builtinsFor(false)
+	builtinActions = builtinsFor("linux")
 	actionsFileTrusted = func(string) error { return nil }
 	os.Exit(m.Run())
 }

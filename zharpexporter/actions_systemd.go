@@ -42,10 +42,14 @@ const (
 var unitRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,240}\.service$`)
 
 // normalizeUnit checks a service name and adds ".service" when it's left off. On Windows it
-// checks a Service Control Manager name instead (normalizeWindowsService).
+// checks a Service Control Manager name instead (normalizeWindowsService), on macOS a launchd
+// label (normalizeLaunchdLabel).
 func normalizeUnit(name string) (string, error) {
 	if onWindows {
 		return normalizeWindowsService(name)
+	}
+	if onMac {
+		return normalizeLaunchdLabel(name)
 	}
 	n := strings.TrimSpace(name)
 	if n != "" && !strings.HasSuffix(n, ".service") {
@@ -63,6 +67,9 @@ func normalizeUnit(name string) (string, error) {
 func protectedService(unit, verb string) string {
 	if onWindows {
 		return protectedWindowsService(unit, verb)
+	}
+	if onMac {
+		return protectedMacService(unit, verb)
 	}
 	base := strings.TrimSuffix(unit, ".service")
 	switch {
@@ -123,11 +130,14 @@ func SystemctlPath() string {
 	return "/usr/bin/systemctl"
 }
 
-// listServices asks systemd (on Windows the Service Control Manager) for its services; nil when
-// there is neither.
+// listServices asks systemd (on Windows the Service Control Manager, on macOS launchd) for its
+// services; nil when there is none.
 func (a *actionRunner) listServices() []serviceInfo {
 	if onWindows {
 		return listWindowsServices()
+	}
+	if onMac {
+		return a.listMacServices()
 	}
 	if !a.systemd() {
 		return nil
