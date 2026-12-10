@@ -13,7 +13,8 @@ metadata:
 ---
 {{- end }}
 # Read-only: the pods on the node and their owners (for workload names and annotations), and
-# the kubelet's stats API.
+# the kubelet's stats API. With actions.enabled, also what Restart deployment, Scale to 0 and
+# Delete pod need, and nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -33,6 +34,14 @@ rules:
   - apiGroups: [batch]
     resources: [jobs, cronjobs]
     verbs: [get, list, watch]
+  {{- if .Values.actions.enabled }}
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

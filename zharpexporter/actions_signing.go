@@ -30,9 +30,11 @@ import (
 )
 
 // ZharpActionsPublicKeys is Zharp Cloud's action-signing public key (raw 32-byte Ed25519,
-// base64; several separated by commas). Set at release build time with -ldflags -X. Empty in a
-// build without it: such an agent runs actions only with actions_public_key in its config.
-var ZharpActionsPublicKeys = ""
+// base64; several separated by commas). It is public: only the matching private key, kept in the
+// Zharp backend's environment (ZHARP_ACTIONS_SIGNING_KEY), can sign. Built in so every agent
+// trusts Zharp Cloud; -ldflags -X can replace it, and actions_public_key in the config (a
+// self-hosted Zharp, local development) takes its place. Later keys arrive as signed rotations.
+var ZharpActionsPublicKeys = "gcACjBjItT38AdhxApUQ9HXyYcZiS6VdtT51jrkCL0E="
 
 const (
 	runContext      = "zharp-action-run-v1\n"

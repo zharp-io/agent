@@ -114,6 +114,13 @@ podLabels: {}
 # Extra environment variables for the agent container.
 extraEnv: []
 
+# Actions from Zharp: Restart deployment, Scale to 0 and Delete pod, from each node's page in
+# Zharp (a node lists the deployments with a pod on it). Off by default. On, the agent's
+# ClusterRole may also patch deployments (rollout restart, scale) and delete pods, and the
+# agent keeps its signing key under the state directory on the node.
+actions:
+  enabled: false
+
 # The agent reads /var/log/pods, which only root can read on most nodes. Of root's
 # capabilities it keeps two, both read-only: DAC_READ_SEARCH lists every folder for disk usage
 # (names and sizes, never contents), SYS_PTRACE sees which process holds each network connection.

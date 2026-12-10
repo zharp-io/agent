@@ -25,9 +25,15 @@ services:
       ZHARP_API_KEY: ${ZHARP_API_KEY}
       # The host's operating system, not the agent image's: OS detection reads the host's /etc.
       HOST_ETC: /hostfs/etc
+      # Actions from Zharp: set ZHARP_ACTIONS=1 to let people restart, stop and start this
+      # host's containers from Zharp. Off unless set. (Server actions such as Reboot or Restart
+      # service need the agent installed on the host itself.)
+      ZHARP_ACTIONS: ${ZHARP_ACTIONS:-}
     volumes:
       - ./collector-config.yaml:/etc/zharp-collector/config.yaml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # Container details for metrics and logs. With ZHARP_ACTIONS=1 the agent also restarts,
+      # stops and starts containers through it (":ro" doesn't make a socket read-only).
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /:/hostfs:ro
       # The host's users, so programs and files are owned by names, not numbers.

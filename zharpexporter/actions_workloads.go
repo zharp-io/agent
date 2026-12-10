@@ -5,12 +5,19 @@ package zharpexporter
 // actions block (Zharp shows them on the server's Actions tab, each with a ⋯ menu: Restart
 // deployment, Scale to 0). Listed in the background once a minute, so the poll never waits on
 // the cluster. Only while actions are on, and only where the agent finds Kubernetes credentials.
+//
+// An agent in a DaemonSet (K8S_NODE_NAME set) is one "server" per node: it lists only the
+// deployments with a pod on its node, so a deployment shows under the nodes it runs on rather
+// than under every node in the cluster. One it has seen here stays listed after it is scaled to 0.
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"os"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -109,7 +116,70 @@ func (a *actionRunner) refreshWorkloads() {
 		return
 	}
 	list := parseDeployments(body)
+	if node := strings.TrimSpace(os.Getenv("K8S_NODE_NAME")); node != "" && list != nil {
+		path := "/api/v1/pods?limit=1000&fieldSelector=" + url.QueryEscape("spec.nodeName="+node)
+		pods, err := a.k8s.do(ctx, http.MethodGet, path, "", nil)
+		if err != nil {
+			a.logger.Debug("couldn't list this node's pods for actions")
+			return
+		}
+		a.mu.Lock()
+		if a.seenOnNode == nil {
+			a.seenOnNode = map[string]bool{}
+		}
+		for key := range deploymentsOfPods(pods) {
+			a.seenOnNode[key] = true
+		}
+		list = onNode(list, a.seenOnNode)
+		a.mu.Unlock()
+	}
 	a.mu.Lock()
 	a.workloads = list
 	a.mu.Unlock()
+}
+
+// deploymentsOfPods reads GET /api/v1/pods: the "namespace/deployment" each pod belongs to. A
+// deployment's pods are owned by a ReplicaSet named <deployment>-<pod-template-hash>.
+func deploymentsOfPods(body []byte) map[string]bool {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Namespace       string            `json:"namespace"`
+				Labels          map[string]string `json:"labels"`
+				OwnerReferences []struct {
+					Kind string `json:"kind"`
+					Name string `json:"name"`
+				} `json:"ownerReferences"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	out := map[string]bool{}
+	if json.Unmarshal(body, &list) != nil {
+		return out
+	}
+	for _, it := range list.Items {
+		hash := it.Metadata.Labels["pod-template-hash"]
+		for _, o := range it.Metadata.OwnerReferences {
+			if o.Kind != "ReplicaSet" || hash == "" || !strings.HasSuffix(o.Name, "-"+hash) {
+				continue
+			}
+			ns := it.Metadata.Namespace
+			if ns == "" {
+				ns = "default"
+			}
+			out[ns+"/"+strings.TrimSuffix(o.Name, "-"+hash)] = true
+		}
+	}
+	return out
+}
+
+// onNode keeps the deployments seen on this node.
+func onNode(list []workloadInfo, seen map[string]bool) []workloadInfo {
+	out := []workloadInfo{}
+	for _, w := range list {
+		if seen[w.Namespace+"/"+w.Name] {
+			out = append(out, w)
+		}
+	}
+	return out
 }

@@ -252,6 +252,9 @@ data:
     exporters:
       zharp:
         api_key: ${env:ZHARP_API_KEY}
+        # The public key action requests must be signed with. Empty = the one built into the
+        # agent (Zharp Cloud). Self-hosted Zharp sets its own.
+        actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
       # Node and container metrics, and applications' OTLP traces and logs, to Zharp's OTLP
       # ingest (<endpoint>/otlp) with the same key; gzipped, queued and retried.
       otlp_http/zharp:
@@ -300,7 +303,8 @@ data:
 ---
 # Source: zharp-agent/templates/rbac.yaml
 # Read-only: the pods on the node and their owners (for workload names and annotations), and
-# the kubelet's stats API.
+# the kubelet's stats API. With actions.enabled, also what Restart deployment, Scale to 0 and
+# Delete pod need, and nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -403,7 +407,7 @@ spec:
         app.kubernetes.io/instance: zharp-agent
       annotations:
         # Restart the agents when their config changes.
-        checksum/config: 59f71e6b562c2b745703c50fc851d83f79b6971701df639e4fcc92811f02b482
+        checksum/config: 994166d7e8a4fa758049df67d91983f9bd69bb1bac5f6abc222ff1255e2a43ac
         # The agent's own logs are never collected (also excluded by path in the config).
         zharp.io/logs: "false"
     spec:

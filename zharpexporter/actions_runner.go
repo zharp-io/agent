@@ -141,6 +141,8 @@ type actionRunner struct {
 	workloads     []workloadInfo
 	workloadsAt   time.Time
 	workloadsBusy bool
+	// Deployments seen with a pod on this node (DaemonSet agents), kept so one scaled to 0 from here stays listed.
+	seenOnNode map[string]bool
 }
 
 func newActionRunner(cfg *Config, logger *zap.Logger, hostname string) *actionRunner {
@@ -248,6 +250,8 @@ func (a *actionRunner) block() actionsBlock {
 	}
 	b.Services = a.currentServices(now)
 	b.Workloads = a.currentWorkloads(now)
+	// Only what can run here: no Reboot or services in a container, no Kubernetes without a cluster.
+	b.List = runnableHere(b.List, b.Workloads != nil)
 	return b
 }
 
@@ -667,6 +671,11 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 // says happened, at the times it happened.
 func (a *actionRunner) runContainer(ctx context.Context, def actionDef, p actionParams, before *dockerInspect, res *actionResult,
 	step func(time.Time, string), finish func(string, string) actionResult, timedOut func() actionResult) actionResult {
+	if (def.ID == "stop-container" || def.ID == "kill-container") && ownContainer(before) {
+		msg := p.Name + " is the Zharp agent's own container: stopping it would cut Zharp off from this server. Stop it on the server instead."
+		step(a.now(), msg)
+		return finish("refused", msg)
+	}
 	switch def.ID {
 	case "restart-container", "stop-container":
 		step(a.now(), fmt.Sprintf("Sent %s to %s (SIGKILL after %d s)", stopSignal(before), p.Name, p.Grace))
@@ -812,7 +821,9 @@ func firstLines(out []byte) []string {
 
 // dockerInspect is the part of Docker's container inspect the runner reads.
 type dockerInspect struct {
+	ID     string `json:"Id"`
 	Config struct {
+		Hostname    string `json:"Hostname"`
 		StopTimeout *int   `json:"StopTimeout"`
 		StopSignal  string `json:"StopSignal"`
 		Healthcheck *struct {

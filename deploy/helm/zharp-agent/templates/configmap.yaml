@@ -281,6 +281,16 @@ data:
         {{- with .Values.endpoint }}
         endpoint: {{ . | quote }}
         {{- end }}
+        # The public key action requests must be signed with. Empty = the one built into the
+        # agent (Zharp Cloud). Self-hosted Zharp sets its own.
+        actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
+        {{- if .Values.actions.enabled }}
+        # The node's key pair, the requests already run and the log, on the node's state
+        # directory: the rest of the agent's filesystem is read-only, and the key must outlive the pod.
+        actions_key_file: /var/lib/zharp-agent/actions-key
+        actions_state_file: /var/lib/zharp-agent/actions-state.json
+        actions_log_file: /var/lib/zharp-agent/actions.log
+        {{- end }}
       {{- if or $metrics .Values.traces.enabled }}
       # Node and container metrics, and applications' OTLP traces and logs, to Zharp's OTLP
       # ingest (<endpoint>/otlp) with the same key; gzipped, queued and retried.
