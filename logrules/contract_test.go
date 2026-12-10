@@ -3,7 +3,7 @@ package logrules
 import "testing"
 
 func TestResolveDockerPrecedence(t *testing.T) {
-	// Label over env over Compose service over container name.
+	// Label over env over Compose or Swarm service over container name.
 	m := ResolveDocker(map[string]string{ComposeServiceLabel: "web", LabelService: "storefront"},
 		[]string{"ZHARP_SERVICE=from-env", "ZHARP_ENV=staging", "PATH=/bin"}, "/shop-web-1", "nginx:1.27")
 	if m.Service != "storefront" || m.Env != "staging" || m.Source != "nginx" {
@@ -16,6 +16,10 @@ func TestResolveDockerPrecedence(t *testing.T) {
 	m = ResolveDocker(map[string]string{ComposeServiceLabel: "web"}, nil, "/shop-web-1", "x")
 	if m.Service != "web" {
 		t.Fatalf("compose: %+v", m)
+	}
+	m = ResolveDocker(map[string]string{SwarmServiceLabel: "shop_web"}, nil, "/shop_web.2.k3x9q0lz7c1w", "x")
+	if m.Service != "shop_web" {
+		t.Fatalf("swarm: %+v", m)
 	}
 	m = ResolveDocker(nil, nil, "/lonely", "x")
 	if m.Service != "lonely" || m.Source != "" {

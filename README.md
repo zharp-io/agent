@@ -113,7 +113,7 @@ To update the config after a change:
 ```bash
 docker config rm zharp_collector_config
 docker config create zharp_collector_config deploy/swarm/collector-config.yaml
-docker service update --force zharp_zharp-collector
+docker service update --force zharp_collector
 ```
 
 ---
@@ -139,6 +139,8 @@ kubectl create namespace zharp-system
 kubectl -n zharp-system create secret generic zharp-agent --from-literal=api-key=YOUR_API_KEY
 kubectl apply -k https://github.com/zharp-io/agent//deploy/kubernetes
 ```
+
+To let Zharp run actions on the cluster (Restart deployment, Scale to 0, Delete pod), apply `deploy/kubernetes/actions` instead: the same manifests with `ZHARP_ACTIONS=1` and the RBAC those actions need (the chart's `actions.enabled=true`).
 
 **Verify**
 

@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The plain manifests with actions from Zharp on (Restart deployment, Scale to 0, Delete pod):
+# the chart with actions.enabled=true, rendered by deploy/kubernetes/render.sh. The agent gets
+# ZHARP_ACTIONS=1, and its ClusterRole may also patch deployments and delete pods.
+# Create the API key Secret first:
+#   kubectl -n zharp-system create secret generic zharp-agent --from-literal=api-key=YOUR_API_KEY
+# Then: kubectl apply -k deploy/kubernetes/actions
+# Turn actions off again by applying deploy/kubernetes instead.
+namespace: zharp-system
+
+resources:
+  - namespace.yaml
+  - zharp-agent.yaml

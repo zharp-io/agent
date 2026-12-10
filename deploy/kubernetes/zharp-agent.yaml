@@ -255,6 +255,13 @@ data:
         # The public key action requests must be signed with. Empty = the one built into the
         # agent (Zharp Cloud). Self-hosted Zharp sets its own.
         actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
+        # The node's key pair, the requests already run and the log, on the node's state
+        # directory: the rest of the agent's filesystem is read-only, and the key must outlive the pod.
+        # Set even with actions off, so actions turned on later through the environment (the
+        # deploy/kubernetes/actions overlay) have somewhere to keep them.
+        actions_key_file: /var/lib/zharp-agent/actions-key
+        actions_state_file: /var/lib/zharp-agent/actions-state.json
+        actions_log_file: /var/lib/zharp-agent/actions.log
       # Node and container metrics, and applications' OTLP traces and logs, to Zharp's OTLP
       # ingest (<endpoint>/otlp) with the same key; gzipped, queued and retried.
       otlp_http/zharp:
@@ -407,7 +414,7 @@ spec:
         app.kubernetes.io/instance: zharp-agent
       annotations:
         # Restart the agents when their config changes.
-        checksum/config: 994166d7e8a4fa758049df67d91983f9bd69bb1bac5f6abc222ff1255e2a43ac
+        checksum/config: 7d2ed9589f68aa05c974213fc65d341476a1fb23e8f40dea8c4a88277b0ae335
         # The agent's own logs are never collected (also excluded by path in the config).
         zharp.io/logs: "false"
     spec:

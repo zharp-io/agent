@@ -8,6 +8,15 @@ Two task definitions, as plain JSON ready for `aws ecs register-task-definition 
 | `ec2-daemon-task.json` | ECS on EC2: one agent per instance, collecting every container's logs and metrics plus the instance's own metrics. |
 | `fargate-sidecar-task.json` | ECS on Fargate: the agent as a sidecar next to your app, logs routed through FireLens. See https://www.zharp.io/docs/agent/serverless |
 
+## fargate-sidecar-task.json — the agent next to your app on Fargate
+
+The app's stdout and stderr go through the FireLens log router to the agent on `localhost:24225`
+(FireLens itself listens on 24224). The task execution role needs, besides
+`AmazonECSTaskExecutionRolePolicy`, `secretsmanager:GetSecretValue` on the API key secret and
+`logs:CreateLogGroup`: the file's `awslogs-create-group` creates `/ecs/checkout/firelens` and
+`/ecs/checkout/zharp-agent`, and the task fails to start without it. Fargate has no host, so the
+agent sends the app's logs, traces and metrics; no host or container metrics.
+
 ## ec2-daemon-task.json — one agent per EC2 instance
 
 1. Store your API key in Secrets Manager (an Ingest-only key from Integrations & API → Main API keys is enough):
@@ -20,7 +29,8 @@ Two task definitions, as plain JSON ready for `aws ecs register-task-definition 
 
 2. Give the task a role that can read that secret — ECS refuses a task definition with `secrets`
    but no `executionRoleArn` — and create the agent's log group (the instances' standard role can
-   write to a log group but not create one, so without it the agent's own output is lost):
+   write to a log group but not create one, so without it the agent's own output is lost; or
+   allow `logs:CreateLogGroup`, which the file's `awslogs-create-group` asks for):
 
    ```sh
    aws iam create-role --role-name zharp-agent-ecs-exec --assume-role-policy-document \

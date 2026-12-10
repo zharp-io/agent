@@ -28,6 +28,9 @@ const (
 	EnvVersion = "ZHARP_VERSION"
 
 	ComposeServiceLabel = "com.docker.compose.service"
+	// SwarmServiceLabel names a Swarm task's service ("stack_web"); the container itself is
+	// "stack_web.1.<task id>", a new name for every replica and every restart.
+	SwarmServiceLabel = "com.docker.swarm.service.name"
 )
 
 // Kubernetes pod annotations (prefix + key; per container: prefix + "<container>." + key) and
@@ -97,7 +100,7 @@ func (m Meta) Compile() (Settings, []error) {
 }
 
 // ResolveDocker applies the Docker contract: labels win over the container's ZHARP_* env vars,
-// which win over the Compose service name, then the container name. The source falls back to
+// which win over the Compose or Swarm service name, then the container name. The source falls back to
 // a guess from the image.
 func ResolveDocker(labels map[string]string, env []string, containerName, image string) Meta {
 	envs := map[string]string{}
@@ -107,7 +110,7 @@ func ResolveDocker(labels map[string]string, env []string, containerName, image 
 		}
 	}
 	m := Meta{
-		Service:   first(labels[LabelService], envs[EnvService], labels[ComposeServiceLabel], strings.TrimPrefix(containerName, "/")),
+		Service:   first(labels[LabelService], envs[EnvService], labels[ComposeServiceLabel], labels[SwarmServiceLabel], strings.TrimPrefix(containerName, "/")),
 		Env:       first(labels[LabelEnv], envs[EnvEnv]),
 		Version:   first(labels[LabelVersion], envs[EnvVersion]),
 		Source:    first(labels[LabelSource], SourceForImage(image)),

@@ -47,7 +47,7 @@ const (
 	scHealthPort    = 13133
 	scOtlpGRPCPort  = 4317
 	scOtlpHTTPPort  = 4318
-	scFluentPort    = 24224
+	scFluentPort    = 24225 // not 24224: the FireLens log router listens there; its output sends here
 	scStatsdPort    = 8125
 	scDefaultMemMiB = 150 // when the container's limit can't be read; fits a 256 MB task
 	scMinimumMemMiB = 48
@@ -516,7 +516,7 @@ func sidecarHelp() {
     ZHARP_SOURCE         zharp.source (log format hint, e.g. nodejs, java)
     ZHARP_PLATFORM       ecs | cloudrun | containerapps | none (detected)
     ZHARP_LISTEN_ADDR    receiver bind address (127.0.0.1)
-    ZHARP_FLUENT_FORWARD Fluent Forward on :24224 for ECS FireLens (true)
+    ZHARP_FLUENT_FORWARD Fluent Forward on :24225 for ECS FireLens (true)
     ZHARP_DOGSTATSD      StatsD/DogStatsD on udp :8125 (true)
     ZHARP_LOGS_PATH      log files on a volume shared with the app (globs, comma-separated)
     ZHARP_BATCH_TIMEOUT  how long data waits to be batched (2s)
