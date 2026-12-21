@@ -3,10 +3,11 @@ name: zharp-agent
 description: >-
   The Zharp agent on every Kubernetes node: container logs (multi-line, masked, named by pod
   annotations), kubelet and host metrics, and an OTLP endpoint that forwards the cluster's
-  applications' traces and logs to Zharp's OTLP ingest.
+  applications' traces and logs to Zharp's OTLP ingest. Optionally one cluster collector
+  (a Deployment) reads the cluster's databases and queue brokers once for the whole cluster.
 type: application
-version: 0.1.0
-appVersion: "latest"
+version: 0.2.0
+appVersion: "1.13.0"
 home: https://zharp.io/docs/agent/kubernetes
 sources:
   - https://github.com/zharp-io/agent

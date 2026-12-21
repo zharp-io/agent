@@ -119,6 +119,60 @@ receivers:
     collection_interval: 1m
     root_path: /hostfs
 
+  # Databases and queue brokers: none by default. Uncomment one, add its id to the metrics
+  # pipeline's receivers below, and give the container its password (docker-compose.yml's
+  # environment, e.g. RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}). The agent shares the host's
+  # network, so localhost is the host. These are the blocks `zharp-collector add` writes on a server.
+  #
+  # RabbitMQ, through its management API, with a user tagged monitoring:
+  # rabbitmq:
+  #   endpoint: http://localhost:15672
+  #   username: zharp_monitor
+  #   password: "${env:RABBITMQ_PASSWORD}"
+  #   collection_interval: 30s
+  #
+  # Redis, and the BullMQ, Sidekiq, Celery and RQ queues kept in it (add both ids):
+  # redis:
+  #   endpoint: localhost:6379
+  #   password: "${env:REDIS_PASSWORD}"
+  #   collection_interval: 30s
+  # zharp_jobqueues:
+  #   endpoint: localhost:6379
+  #   password: "${env:REDIS_PASSWORD}"
+  #   collection_interval: 30s
+  #
+  # Kafka (add sasl under auth: for a listener that needs a login):
+  # kafka_metrics:
+  #   brokers: ["localhost:9092"]
+  #   cluster_alias: "localhost:9092"
+  #   resource_attributes:
+  #     kafka.cluster.alias:
+  #       enabled: true
+  #   scrapers: [brokers, topics, consumers]
+  #   collection_interval: 30s
+  #
+  # NATS, through its monitoring port (nats-server -m 8222):
+  # zharp_nats:
+  #   endpoint: http://localhost:8222
+  #   collection_interval: 30s
+  #
+  # PostgreSQL (a user with pg_monitor). Version, slow queries and lock waits come from the
+  # sqlquery/postgresql helper `zharp-collector add postgres` adds beside it.
+  # postgresql:
+  #   endpoint: localhost:5432
+  #   username: zharp_monitor
+  #   password: "${env:PG_PASSWORD}"
+  #   databases: [postgres]
+  #   collection_interval: 30s
+  #   tls:
+  #     insecure: true
+  #   metrics:
+  #     postgresql.deadlocks:
+  #       enabled: true
+  #
+  # A second one of a kind gets a name ("rabbitmq/events"), its own pipeline and its own Zharp
+  # exporter, so Zharp tells the two apart; see the service section below.
+
 processors:
   batch:
     send_batch_size: 500
@@ -213,11 +267,19 @@ service:
       receivers: [hostmetrics/processes, zharp_disk_usage, zharp_network_usage]
       processors: [memory_limiter, resourcedetection/host, transform/processes, batch]
       exporters: [otlp_http/zharp]
-    # Applications' own OpenTelemetry metrics.
+    # Applications' own OpenTelemetry metrics, and the databases and brokers above once
+    # uncommented: e.g. receivers: [otlp, rabbitmq, redis, zharp_jobqueues].
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, resourcedetection, batch]
       exporters: [zharp]
+    # A second RabbitMQ, named "events": the receiver rabbitmq/events (same settings, its own
+    # endpoint and RABBITMQ_PASSWORD_EVENTS) and, under exporters, a copy of zharp with
+    # database: "rabbitmq/events" (the backend files its queues under that name).
+    # metrics/rabbitmq_events:
+    #   receivers: [rabbitmq/events]
+    #   processors: [memory_limiter, resourcedetection, batch]
+    #   exporters: [zharp/rabbitmq_events]
     # OpenTelemetry from applications, sent on as OTLP (Application Monitoring).
     traces/otlp:
       receivers: [otlp]

@@ -1,0 +1,130 @@
+{{- if include "zharp-agent.cluster.enabled" . }}
+{{- $sources := (include "zharp-agent.cluster.sources" . | fromJson).sources -}}
+{{- $hostname := include "zharp-agent.cluster.hostname" . -}}
+# The cluster collector: one pod for the whole cluster that reads the databases and brokers in
+# cluster.databases and cluster.queues (a DaemonSet would read each once per node). It shows in
+# Zharp as one server, {{ $hostname }}, whichever node it runs on and however often it restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zharp-agent.cluster.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "zharp-agent.cluster.labels" . | nindent 4 }}
+spec:
+  # One reader at a time: two would count every queue twice, also during a rollout.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "zharp-agent.cluster.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "zharp-agent.cluster.selectorLabels" . | nindent 8 }}
+        {{- with .Values.cluster.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Restart the collector when its config changes.
+        checksum/config: {{ include (print $.Template.BasePath "/cluster-configmap.yaml") . | sha256sum }}
+        # The node agents don't collect this pod's logs.
+        zharp.io/logs: "false"
+        {{- with .Values.cluster.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # The server name Zharp shows: the agent reports its hostname, and this one stays the same
+      # across restarts and nodes.
+      hostname: {{ $hostname }}
+      # It reads databases and brokers over the network and needs nothing from the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cluster.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cluster.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cluster.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/etc/zharp-agent/config.yaml
+          env:
+            - name: ZHARP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "zharp-agent.secretName" . }}
+                  key: {{ .Values.existingSecretKey }}
+            # host.name is the collector's server name, and the cluster name goes on everything sent.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "host.name={{ $hostname }}{{ with .Values.clusterName }},k8s.cluster.name={{ . }}{{ end }}"
+            {{- range $s := $sources }}
+            {{- if $s.env }}
+            # {{ $s.label }}{{ with $s.name }} "{{ . }}"{{ end }}: the monitoring user's password.
+            - name: {{ $s.env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.secretName }}
+                  key: {{ $s.secretKey }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.cluster.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: health
+              containerPort: 13133
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.cluster.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zharp-agent
+              readOnly: true
+            # The agent's own state (actions, off unless turned on). Nothing here must outlive the pod.
+            - name: state
+              mountPath: /var/lib/zharp-agent
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "zharp-agent.cluster.fullname" . }}
+        - name: state
+          emptyDir: {}
+{{- end }}

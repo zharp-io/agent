@@ -1,0 +1,93 @@
+{{- if include "zharp-agent.cluster.enabled" . }}
+{{- $sources := (include "zharp-agent.cluster.sources" . | fromJson).sources -}}
+{{- $default := list -}}
+{{- $named := list -}}
+{{- range $s := $sources -}}
+{{- if $s.stamp }}{{ $named = append $named $s }}{{ else }}{{ $default = concat $default $s.ids }}{{ end -}}
+{{- end -}}
+{{- if not $default -}}
+{{- fail "Every source under cluster.databases and cluster.queues has a name. Leave one unnamed (the first of its kind, as on a server): it reports in the cluster collector's main pipeline, with its heartbeat." -}}
+{{- end -}}
+{{- $inventory := list -}}
+{{- range $s := $sources -}}
+{{- $item := dict "type" $s.type "label" $s.label "status" "collecting" "detail" $s.detail -}}
+{{- if $s.name -}}
+{{- $_ := set $item "type" (printf "%s:%s" $s.type $s.name) -}}
+{{- $_ := set $item "label" (printf "%s (%s)" $s.label $s.name) -}}
+{{- end -}}
+{{- $inventory = append $inventory $item -}}
+{{- end -}}
+# The cluster collector's config: the databases and brokers in cluster.databases and
+# cluster.queues, read once for the whole cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zharp-agent.cluster.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "zharp-agent.cluster.labels" . | nindent 4 }}
+data:
+  # What this collector reads, sent with every heartbeat: Zharp shows each as collecting.
+  inventory.json: |
+    {{- toPrettyJson $inventory | nindent 4 }}
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      {{- range $s := $sources }}
+      {{- include "zharp-agent.cluster.receivers" $s | nindent 6 }}
+      {{- end }}
+    processors:
+      memory_limiter:
+        check_interval: 5s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      # host.name (cluster.hostname, the pod's hostname) and k8s.cluster.name.
+      resourcedetection:
+        detectors: [system, env]
+        timeout: 5s
+      batch:
+        send_batch_size: 500
+        timeout: 5s
+
+    exporters:
+      zharp:
+        api_key: ${env:ZHARP_API_KEY}
+        {{- with .Values.endpoint }}
+        endpoint: {{ . | quote }}
+        {{- end }}
+        inventory_file: /etc/zharp-agent/inventory.json
+        actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
+        actions_key_file: /var/lib/zharp-agent/actions-key
+        actions_state_file: /var/lib/zharp-agent/actions-state.json
+        actions_log_file: /var/lib/zharp-agent/actions.log
+      {{- range $s := $named }}
+      # {{ $s.label }} "{{ $s.name }}": its points carry zharp.database={{ $s.stamp }}.
+      {{ $s.exporter }}:
+        api_key: ${env:ZHARP_API_KEY}
+        {{- with $.Values.endpoint }}
+        endpoint: {{ . | quote }}
+        {{- end }}
+        actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
+        actions_key_file: /var/lib/zharp-agent/actions-key
+        actions_state_file: /var/lib/zharp-agent/actions-state.json
+        actions_log_file: /var/lib/zharp-agent/actions.log
+        database: {{ $s.stamp | quote }}
+      {{- end }}
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [{{ join ", " $default }}]
+          processors: [memory_limiter, resourcedetection, batch]
+          exporters: [zharp]
+        {{- range $s := $named }}
+        {{ $s.pipeline }}:
+          receivers: [{{ join ", " $s.ids }}]
+          processors: [memory_limiter, resourcedetection, batch]
+          exporters: [{{ $s.exporter }}]
+        {{- end }}
+{{- end }}

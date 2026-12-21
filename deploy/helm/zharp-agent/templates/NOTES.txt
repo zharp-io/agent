@@ -12,3 +12,19 @@ Name your workloads with pod annotations (pod template metadata):
 Send traces and logs from your applications (forwarded to Zharp's OTLP ingest, <endpoint>/otlp):
   OTEL_EXPORTER_OTLP_ENDPOINT=http://{{ include "zharp-agent.fullname" . }}.{{ .Release.Namespace }}.svc:4318
 {{- end }}
+{{- if include "zharp-agent.cluster.enabled" . }}
+{{- $sources := (include "zharp-agent.cluster.sources" . | fromJson).sources }}
+
+The cluster collector reads {{ len $sources }} database(s) and queue broker(s) once for the whole cluster
+({{ include "zharp-agent.cluster.fullname" . }} Deployment). Zharp shows it as the server "{{ include "zharp-agent.cluster.hostname" . }}":
+{{- range $s := $sources }}
+  {{ $s.label }}{{ with $s.name }} "{{ . }}"{{ end }}: {{ $s.detail }}{{ with $s.secretName }} (password from Secret {{ . }}){{ end }}
+{{- end }}
+
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "zharp-agent.cluster.fullname" . }}
+{{- else }}
+
+Databases and queue brokers (PostgreSQL, MySQL, Redis, MongoDB, RabbitMQ, Kafka, NATS) are read by
+one cluster collector, not by every node: list them under cluster.databases and cluster.queues
+(see the chart's README).
+{{- end }}

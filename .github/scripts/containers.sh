@@ -82,6 +82,31 @@ if ! wait_for "$INGEST_KIND" 6; then
   kubectl -n zharp-system logs daemonset/zharp-agent --tail=60
   exit 1
 fi
+
+# The cluster collector (one Deployment for the cluster's databases and brokers), with a Redis in
+# the cluster: it reports as one server, kind-ci-cluster, with the Redis collecting and its metrics.
+kubectl -n zharp-system run redis --image=redis:7-alpine --port=6379 --labels=app=redis
+kubectl -n zharp-system expose pod redis --port=6379
+kubectl -n zharp-system wait --for=condition=Ready pod/redis --timeout=180s
+helm template zharp-agent "$ROOT/deploy/helm/zharp-agent" --namespace zharp-system \
+  --set apiKey=zh_ci_dummy --set endpoint="http://$GATEWAY:4401/api/v1" \
+  --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" --set image.pullPolicy=Never \
+  --set clusterName=kind-ci --set 'cluster.databases.redis[0].endpoint=redis.zharp-system.svc:6379' \
+  --show-only templates/cluster-configmap.yaml --show-only templates/cluster-deployment.yaml | kubectl apply -f -
+kubectl -n zharp-system rollout status deployment/zharp-agent-cluster --timeout=180s
+# The heartbeat (with its inventory) and the Redis metrics, both from the collector's own server name.
+deadline=$(( $(date +%s) + 4 * 60 ))
+until grep -a '"hostname":"kind-ci-cluster"' "$INGEST_KIND" | grep -aq '"label":"Redis","status":"collecting","type":"redis"' &&
+      grep -a '"hostname":"kind-ci-cluster"' "$INGEST_KIND" | grep -aq '"name":"redis\.'; do
+  if [ "$(date +%s)" -gt "$deadline" ]; then
+    echo "the cluster collector's heartbeat or Redis metrics never arrived" >&2
+    kubectl -n zharp-system describe pods -l app.kubernetes.io/component=cluster-collector | tail -30
+    kubectl -n zharp-system logs deployment/zharp-agent-cluster --tail=60
+    exit 1
+  fi
+  sleep 5
+done
+echo "arrived: the cluster collector's heartbeat and Redis metrics"
 kind delete cluster --name zharp-ci
 echo "::endgroup::"
 

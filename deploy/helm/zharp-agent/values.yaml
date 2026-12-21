@@ -143,3 +143,84 @@ serviceAccount:
   create: true
   name: ""
   annotations: {}
+
+# The cluster collector: one pod (a Deployment, not on every node) that reads databases and queue
+# brokers, so each is read once for the whole cluster. The node agents above keep to each node's
+# own logs and metrics. It shows in Zharp as one server (cluster.hostname) with these databases
+# and queues, the same rows `zharp-collector add <engine>` gives on a server.
+#
+# Passwords come only from Secrets you create first, never from these values:
+#   kubectl -n zharp-system create secret generic rabbitmq-monitor --from-literal=password=...
+# Each entry's passwordSecret names one: {name: SECRET, key: KEY} (key defaults to "password").
+#
+# The first entry of a kind is that engine's default; every other entry needs a name (1-40
+# letters, digits, '-' or '_'), which tells them apart in Zharp. Addresses are as the cluster
+# sees them: Service names (postgres.db.svc) or anything the pod can reach.
+cluster:
+  # auto: on when anything is listed below. true or false to say so outright.
+  enabled: auto
+  # The server name Zharp shows. Empty: "<clusterName>-cluster", or "<release name>-cluster"
+  # without a clusterName.
+  hostname: ""
+  databases:
+    # Needs a user with pg_monitor: CREATE USER zharp_monitor WITH PASSWORD '...'; GRANT pg_monitor TO zharp_monitor;
+    postgres: []
+    #  - host: postgres.db.svc
+    #    port: 5432
+    #    user: zharp_monitor
+    #    database: app
+    #    passwordSecret: {name: postgres-monitor, key: password}
+    #  - name: orders
+    #    host: orders-db.db.svc
+    #    database: orders
+    #    passwordSecret: {name: orders-db-monitor, key: password}
+    # Needs: GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'zharp_monitor'@'%';
+    mysql: []
+    #  - host: mysql.db.svc
+    #    port: 3306
+    #    user: zharp_monitor
+    #    passwordSecret: {name: mysql-monitor, key: password}
+    # BullMQ, Sidekiq, Celery and RQ queues kept in each Redis are read with it.
+    redis: []
+    #  - endpoint: redis.cache.svc:6379
+    #    passwordSecret: {name: redis, key: password}   # leave out for a Redis without one
+    mongodb: []
+    #  - endpoint: mongodb.db.svc:27017
+    #    user: zharp_monitor                            # with passwordSecret, or neither
+    #    passwordSecret: {name: mongodb-monitor, key: password}
+  queues:
+    # The management API (plugin rabbitmq_management), with a user tagged monitoring:
+    #   rabbitmqctl add_user zharp_monitor '...' && rabbitmqctl set_user_tags zharp_monitor monitoring
+    #   rabbitmqctl set_permissions -p / zharp_monitor '' '' '.*'
+    rabbitmq: []
+    #  - endpoint: http://rabbitmq.queues.svc:15672
+    #    user: zharp_monitor
+    #    passwordSecret: {name: rabbitmq-monitor, key: password}
+    #  - name: events
+    #    endpoint: http://events-rabbitmq.queues.svc:15672
+    #    user: zharp_monitor
+    #    passwordSecret: {name: events-rabbitmq-monitor, key: password}
+    kafka: []
+    #  - brokers: [kafka-0.kafka.queues.svc:9092, kafka-1.kafka.queues.svc:9092]
+    #    sasl:                                          # leave out for a PLAINTEXT listener
+    #      mechanism: SCRAM-SHA-512                     # PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512
+    #      user: zharp_monitor
+    #      passwordSecret: {name: kafka-monitor, key: password}
+    #    tls: true
+    # The monitoring port (nats-server -m 8222, or http_port: 8222). It has no login.
+    nats: []
+    #  - endpoint: http://nats.queues.svc:8222
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  podLabels: {}
+  # Extra environment variables for the cluster collector.
+  extraEnv: []

@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The cluster collector: one pod that reads the cluster's databases and queue brokers once for
+# the whole cluster (the node agents in deploy/kubernetes read each node's own logs and metrics).
+# zharp-agent-cluster.yaml is rendered from the Helm chart with values.yaml here, an example with
+# one RabbitMQ and one PostgreSQL: put your own addresses and Secrets in values.yaml and run
+# deploy/kubernetes/render.sh (needs helm), or edit zharp-agent-cluster.yaml directly.
+#
+# Apply the node agents first (deploy/kubernetes: the namespace, and the API key Secret you created
+# for them is used here too), then the Secrets with the monitoring users' passwords, then this:
+#   kubectl apply -k deploy/kubernetes
+#   kubectl -n zharp-system create secret generic rabbitmq-monitor --from-literal=password=...
+#   kubectl -n zharp-system create secret generic postgres-monitor --from-literal=password=...
+#   kubectl apply -k deploy/kubernetes/cluster
+namespace: zharp-system
+
+resources:
+  - zharp-agent-cluster.yaml

@@ -1,0 +1,240 @@
+# The cluster collector, generated from deploy/helm/zharp-agent by deploy/kubernetes/render.sh with
+# deploy/kubernetes/cluster/values.yaml: change that file and run render.sh, or edit this one directly.
+---
+# Source: zharp-agent/templates/cluster-configmap.yaml
+# The cluster collector's config: the databases and brokers in cluster.databases and
+# cluster.queues, read once for the whole cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zharp-agent-cluster
+  namespace: zharp-system
+  labels:
+    app.kubernetes.io/name: zharp-agent-cluster
+    app.kubernetes.io/instance: zharp-agent
+    app.kubernetes.io/component: cluster-collector
+    app.kubernetes.io/version: "1.13.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: zharp-agent-0.2.0
+data:
+  # What this collector reads, sent with every heartbeat: Zharp shows each as collecting.
+  inventory.json: |
+    [
+      {
+        "detail": "postgres.db.svc.cluster.local:5432/app",
+        "label": "PostgreSQL",
+        "status": "collecting",
+        "type": "pg"
+      },
+      {
+        "detail": "http://rabbitmq.queues.svc.cluster.local:15672",
+        "label": "RabbitMQ",
+        "status": "collecting",
+        "type": "rabbitmq"
+      }
+    ]
+  config.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+
+    receivers:
+      postgresql:
+        endpoint: "postgres.db.svc.cluster.local:5432"
+        username: "zharp_monitor"
+        password: "${env:PG_PASSWORD}"
+        databases:
+          - "app"
+        collection_interval: 30s
+        tls:
+          insecure: true
+        metrics:
+          postgresql.deadlocks:
+            enabled: true
+      sqlquery/postgresql:
+        driver: postgres
+        host: "postgres.db.svc.cluster.local"
+        port: 5432
+        database: "app"
+        username: "zharp_monitor"
+        password: "${env:PG_PASSWORD}"
+        additional_params:
+          sslmode: disable
+          connect_timeout: 10
+        collection_interval: 30s
+        queries:
+          - sql: "SELECT current_setting('server_version') AS version, current_user AS db_user, 1 AS one"
+            metrics:
+              - metric_name: postgresql.server.info
+                value_column: one
+                attribute_columns: [version, db_user]
+                data_type: gauge
+                value_type: int
+          - sql: "SELECT count(*) FILTER (WHERE state = 'active' AND query_start < now() - interval '1 second' AND pid <> pg_backend_pid()) AS slow, count(*) FILTER (WHERE wait_event_type = 'Lock') AS lock_waits FROM pg_stat_activity"
+            metrics:
+              - metric_name: postgresql.queries.slow_running
+                value_column: slow
+                data_type: gauge
+                value_type: int
+              - metric_name: postgresql.locks.waiting
+                value_column: lock_waits
+                data_type: gauge
+                value_type: int
+          - sql: "SELECT CASE WHEN to_regclass('pg_stat_statements') IS NULL THEN -1 ELSE (xpath('/row/n/text()', query_to_xml('SELECT coalesce(sum(calls), 0) AS n FROM pg_stat_statements WHERE mean_exec_time > 1000', false, true, '')))[1]::text::bigint END AS slow_calls"
+            metrics:
+              - metric_name: postgresql.queries.slow_calls
+                value_column: slow_calls
+                data_type: gauge
+                value_type: int
+      rabbitmq:
+        endpoint: "http://rabbitmq.queues.svc.cluster.local:15672"
+        username: "zharp_monitor"
+        password: "${env:RABBITMQ_PASSWORD}"
+        collection_interval: 30s
+    processors:
+      memory_limiter:
+        check_interval: 5s
+        limit_percentage: 80
+        spike_limit_percentage: 25
+      # host.name (cluster.hostname, the pod's hostname) and k8s.cluster.name.
+      resourcedetection:
+        detectors: [system, env]
+        timeout: 5s
+      batch:
+        send_batch_size: 500
+        timeout: 5s
+
+    exporters:
+      zharp:
+        api_key: ${env:ZHARP_API_KEY}
+        inventory_file: /etc/zharp-agent/inventory.json
+        actions_public_key: "${env:ZHARP_ACTIONS_PUBLIC_KEY:-}"
+        actions_key_file: /var/lib/zharp-agent/actions-key
+        actions_state_file: /var/lib/zharp-agent/actions-state.json
+        actions_log_file: /var/lib/zharp-agent/actions.log
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [postgresql, sqlquery/postgresql, rabbitmq]
+          processors: [memory_limiter, resourcedetection, batch]
+          exporters: [zharp]
+
+---
+# Source: zharp-agent/templates/cluster-deployment.yaml
+# The cluster collector: one pod for the whole cluster that reads the databases and brokers in
+# cluster.databases and cluster.queues (a DaemonSet would read each once per node). It shows in
+# Zharp as one server, zharp-agent-cluster, whichever node it runs on and however often it restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zharp-agent-cluster
+  namespace: zharp-system
+  labels:
+    app.kubernetes.io/name: zharp-agent-cluster
+    app.kubernetes.io/instance: zharp-agent
+    app.kubernetes.io/component: cluster-collector
+    app.kubernetes.io/version: "1.13.0"
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: zharp-agent-0.2.0
+spec:
+  # One reader at a time: two would count every queue twice, also during a rollout.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zharp-agent-cluster
+      app.kubernetes.io/instance: zharp-agent
+      app.kubernetes.io/component: cluster-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zharp-agent-cluster
+        app.kubernetes.io/instance: zharp-agent
+        app.kubernetes.io/component: cluster-collector
+      annotations:
+        # Restart the collector when its config changes.
+        checksum/config: 7b1ada94d00e8b8e3196f36546b266109bf62eac5d5ddee278c49bb62fdf0ce2
+        # The node agents don't collect this pod's logs.
+        zharp.io/logs: "false"
+    spec:
+      # The server name Zharp shows: the agent reports its hostname, and this one stays the same
+      # across restarts and nodes.
+      hostname: zharp-agent-cluster
+      # It reads databases and brokers over the network and needs nothing from the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: collector
+          image: "ghcr.io/zharp-io/agent:1.13.0"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config=/etc/zharp-agent/config.yaml
+          env:
+            - name: ZHARP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: zharp-agent
+                  key: api-key
+            # host.name is the collector's server name, and the cluster name goes on everything sent.
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "host.name=zharp-agent-cluster"
+            # PostgreSQL: the monitoring user's password.
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-monitor
+                  key: password
+            # RabbitMQ: the monitoring user's password.
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-monitor
+                  key: password
+          ports:
+            - name: health
+              containerPort: 13133
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            limits:
+              cpu: 500m
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 96Mi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zharp-agent
+              readOnly: true
+            # The agent's own state (actions, off unless turned on). Nothing here must outlive the pod.
+            - name: state
+              mountPath: /var/lib/zharp-agent
+      volumes:
+        - name: config
+          configMap:
+            name: zharp-agent-cluster
+        - name: state
+          emptyDir: {}
+

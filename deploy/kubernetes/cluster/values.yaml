@@ -1,0 +1,22 @@
+# The cluster collector's databases and brokers, for the plain manifest zharp-agent-cluster.yaml
+# (deploy/kubernetes/render.sh renders it from the Helm chart with these values). An example:
+# one RabbitMQ and one PostgreSQL. Change the addresses and Secrets to yours, then either
+# re-render (sh deploy/kubernetes/render.sh, needs helm) or edit zharp-agent-cluster.yaml by hand.
+# Every setting is described in deploy/helm/zharp-agent/values.yaml (cluster:).
+#
+# The passwords come from Secrets you create first, in the agent's namespace:
+#   kubectl -n zharp-system create secret generic rabbitmq-monitor --from-literal=password=...
+#   kubectl -n zharp-system create secret generic postgres-monitor --from-literal=password=...
+cluster:
+  databases:
+    postgres:
+      - host: postgres.db.svc.cluster.local
+        port: 5432
+        user: zharp_monitor
+        database: app
+        passwordSecret: {name: postgres-monitor, key: password}
+  queues:
+    rabbitmq:
+      - endpoint: http://rabbitmq.queues.svc.cluster.local:15672
+        user: zharp_monitor
+        passwordSecret: {name: rabbitmq-monitor, key: password}
