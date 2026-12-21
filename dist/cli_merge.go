@@ -95,6 +95,9 @@ var updateTypeReceivers = map[string]string{
 	"journald":    "journald",
 	"pm2":         "filelog/pm2",
 	"redis":       "redis",
+	"rabbitmq":    "rabbitmq",
+	"kafka":       kafkaReceiver,
+	"nats":        natsReceiver,
 	"pg":          "postgresql",
 	"mysql":       "mysql",
 	"mongo":       "mongodb",
@@ -118,8 +121,8 @@ type mergeResult struct {
 }
 
 // mergeSources adds to content what planAutomatic would set up for detected and isn't there yet.
-func mergeSources(content string, inventory []InventoryItem, detected []ServiceOption, appLogs bool) (mergeResult, error) {
-	res := mergeResult{config: content, inventory: append([]InventoryItem(nil), inventory...)}
+func mergeSources(content string, inventory []InventoryItem, detected []ServiceOption, appLogs bool) (res mergeResult, err error) {
+	res = mergeResult{config: content, inventory: append([]InventoryItem(nil), inventory...)}
 	have, err := configReceivers(content)
 	if err != nil {
 		return res, fmt.Errorf("could not read the config: %w", err)
@@ -201,6 +204,16 @@ func mergeSources(content string, inventory []InventoryItem, detected []ServiceO
 		res.config = next
 		res.migrated = append(res.migrated, notes...)
 	}
+	defer func() {
+		// Every Redis, new or already there, gets its job queues read too.
+		if err != nil {
+			return
+		}
+		if next, notes := withJobQueues(res.config); next != res.config {
+			res.config = next
+			res.migrated = append(res.migrated, notes...)
+		}
+	}()
 
 	// Metric receivers. The first is hostmetrics, always there; the rest pair with their blocks.
 	for i, id := range plan.metricsReceivers[1:] {
@@ -215,6 +228,10 @@ func mergeSources(content string, inventory []InventoryItem, detected []ServiceO
 			res.docker = true
 		case "redis":
 			addedTypes["redis"] = true
+		case kafkaReceiver:
+			addedTypes["kafka"] = true
+		case natsReceiver:
+			addedTypes["nats"] = true
 		}
 	}
 
@@ -319,7 +336,7 @@ func backfillInventory(items []InventoryItem, have []configReceiver) []Inventory
 			items = append(items, it)
 		}
 	}
-	dbTypes := map[string]string{"postgresql": "pg", "mysql": "mysql", "redis": "redis", "mongodb": "mongo"}
+	dbTypes := map[string]string{"postgresql": "pg", "mysql": "mysql", "redis": "redis", "mongodb": "mongo", "rabbitmq": "rabbitmq", kafkaReceiver: "kafka", natsReceiver: "nats"}
 	for _, r := range have {
 		base, name, _ := strings.Cut(r.ID, "/")
 		switch {
@@ -553,7 +570,7 @@ func zharpExporterSettings(content string) (endpoint, apiKey string) {
 func receiverLabels(rs []configReceiver) []string {
 	names := map[string]string{
 		"hostmetrics": "Host metrics", "postgresql": "PostgreSQL", "mysql": "MySQL / MariaDB",
-		"redis": "Redis", "mongodb": "MongoDB", "docker_stats": "Docker", "docker_state": "Docker", "docker_logs": "Docker container logs",
+		"redis": "Redis", "mongodb": "MongoDB", "rabbitmq": "RabbitMQ", kafkaReceiver: "Kafka", natsReceiver: "NATS", jobQueuesReceiver: "Job queues in Redis", "docker_stats": "Docker", "docker_state": "Docker", "docker_logs": "Docker container logs",
 		"journald": "Service logs (journal)", "otlp": "Application traces and logs",
 	}
 	seen := map[string]bool{}
@@ -595,6 +612,9 @@ func addCommand(typ string) string {
 		"mysql":       "add mysql --user zharp_monitor --password PASSWORD",
 		"mongo":       "add mongo --user zharp_monitor --password PASSWORD",
 		"redis":       "add redis --password PASSWORD",
+		"rabbitmq":    "add rabbitmq --password PASSWORD",
+		"kafka":       "add kafka --brokers HOST:9092",
+		"nats":        "add nats --endpoint http://HOST:8222",
 		"nginx_log":   "add nginx --access-log PATH",
 		"apache_log":  "add apache --access-log PATH",
 		"syslog":      "add syslog",
@@ -608,7 +628,7 @@ func addCommand(typ string) string {
 		return ""
 	}
 	switch base {
-	case "pg", "mysql", "mongo", "redis":
+	case "pg", "mysql", "mongo", "redis", "rabbitmq", "kafka", "nats":
 		if name != "" {
 			cmd += " --name " + name
 		}

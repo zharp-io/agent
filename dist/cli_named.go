@@ -45,7 +45,7 @@ func namedIDs(receiver, envVar, name string) (id, env string) {
 // databaseNameFlag is the --name given to a database type, lower-cased; "" for other types.
 func databaseNameFlag(svcType string, args []string) string {
 	switch svcType {
-	case "pg", "mysql", "redis", "mongo":
+	case "pg", "mysql", "redis", "mongo", "rabbitmq", "kafka", "nats":
 	default:
 		return ""
 	}
@@ -83,6 +83,23 @@ func receiverConfigured(configFile, receivers string) bool {
 	return strings.Contains(string(data), "\n  "+ids[0]+":")
 }
 
+// databaseStamp is the zharp.database value of a named receiver: its id, with the receivers whose
+// type isn't the engine's name mapped to it (kafka_metrics/events → kafka/events,
+// zharp_nats/events → nats/events).
+func databaseStamp(id string) string {
+	base, name, _ := strings.Cut(id, "/")
+	switch base {
+	case kafkaReceiver:
+		base = "kafka"
+	case natsReceiver:
+		base = "nats"
+	}
+	if name == "" {
+		return base
+	}
+	return base + "/" + name
+}
+
 // addNamedDatabase returns the config with a named database's receivers, exporter instance and
 // pipeline added. A database already present under that name keeps its settings (existed=true);
 // only its password variable is then updated by the caller.
@@ -95,7 +112,8 @@ func addNamedDatabase(content, receivers, block string) (out string, existed boo
 	if strings.Contains(content, "\n  "+primary+":") {
 		return content, true, nil
 	}
-	pipeline := strings.ReplaceAll(primary, "/", "_")
+	stamp := databaseStamp(primary)
+	pipeline := strings.ReplaceAll(stamp, "/", "_")
 	exporterID := "zharp/" + pipeline
 
 	// 1. The receivers, beside the others.
@@ -137,7 +155,7 @@ func addNamedDatabase(content, receivers, block string) (out string, existed boo
 	if len(settings) > 0 {
 		exporter += "\n"
 	}
-	exporter += fmt.Sprintf("    database: %q\n", primary)
+	exporter += fmt.Sprintf("    database: %q\n", stamp)
 	content = content[:end] + exporter + content[end:]
 
 	// 3. The pipeline that joins them.

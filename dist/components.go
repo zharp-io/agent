@@ -14,16 +14,20 @@ import (
 	fluentforwardreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/fluentforwardreceiver"
 	hostmetricsreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/hostmetricsreceiver"
 	journaldreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver"
+	kafkametricsreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkametricsreceiver"
 	kubeletstatsreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kubeletstatsreceiver"
 	mongodbreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mongodbreceiver"
 	mysqlreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mysqlreceiver"
 	postgresqlreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/postgresqlreceiver"
+	rabbitmqreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/rabbitmqreceiver"
 	redisreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/redisreceiver"
 	sqlqueryreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/sqlqueryreceiver"
 	statsdreceiver "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/statsdreceiver"
 	diskusagereceiver "github.com/zharp-io/agent/diskusagereceiver"
 	dockerlogsreceiver "github.com/zharp-io/agent/dockerlogsreceiver"
 	dockerstatereceiver "github.com/zharp-io/agent/dockerlogsreceiver/dockerstatereceiver"
+	jobqueuereceiver "github.com/zharp-io/agent/jobqueuereceiver"
+	natsreceiver "github.com/zharp-io/agent/natsreceiver"
 	netusagereceiver "github.com/zharp-io/agent/netusagereceiver"
 	zharpexporter "github.com/zharp-io/agent/zharpexporter"
 	zharplogsprocessor "github.com/zharp-io/agent/zharplogsprocessor"
@@ -83,6 +87,10 @@ func components() (otelcol.Factories, error) {
 		dockerstatsreceiver.NewFactory(),
 		postgresqlreceiver.NewFactory(),
 		redisreceiver.NewFactory(),
+		rabbitmqreceiver.NewFactory(),
+		jobqueuereceiver.NewFactory(),
+		kafkametricsreceiver.NewFactory(),
+		natsreceiver.NewFactory(),
 		mongodbreceiver.NewFactory(),
 		mysqlreceiver.NewFactory(),
 		sqlqueryreceiver.NewFactory(),
@@ -105,6 +113,10 @@ func components() (otelcol.Factories, error) {
 		dockerstatsreceiver.NewFactory().Type():   "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/dockerstatsreceiver v0.154.0",
 		postgresqlreceiver.NewFactory().Type():    "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/postgresqlreceiver v0.154.0",
 		redisreceiver.NewFactory().Type():         "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/redisreceiver v0.154.0",
+		rabbitmqreceiver.NewFactory().Type():      "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/rabbitmqreceiver v0.154.0",
+		jobqueuereceiver.NewFactory().Type():      "github.com/zharp-io/agent/jobqueuereceiver v0.0.1",
+		kafkametricsreceiver.NewFactory().Type():  "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkametricsreceiver v0.154.0",
+		natsreceiver.NewFactory().Type():          "github.com/zharp-io/agent/natsreceiver v0.0.1",
 		mongodbreceiver.NewFactory().Type():       "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mongodbreceiver v0.154.0",
 		mysqlreceiver.NewFactory().Type():         "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mysqlreceiver v0.154.0",
 		sqlqueryreceiver.NewFactory().Type():      "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/sqlqueryreceiver v0.154.0",

@@ -563,6 +563,38 @@ func configureService(svcType string) (receiver, block string, logSources []LogS
 		uiDimMsg(fmt.Sprintf("db.createUser({ user: '%s', pwd: 'your_password',", u))
 		uiDimMsg("  roles: [{ role: 'clusterMonitor', db: 'admin' }] })")
 
+	case "kafka":
+		fmt.Printf("  %sKafka%s\n", colBold, colReset)
+		brokers := promptDefault("Brokers (HOST:PORT, comma-separated)", "localhost:9092")
+		u := strings.TrimSpace(uiAsk("SASL user (blank if none):"))
+		args := []string{"--brokers", brokers}
+		if u != "" {
+			args = append(args, "--user", u, "--password", uiReadPassword("Password:"),
+				"--mechanism", promptDefault("Mechanism (PLAIN, SCRAM-SHA-256, SCRAM-SHA-512)", "PLAIN"))
+		}
+		if strings.HasPrefix(strings.ToLower(promptDefault("TLS (y/n)", "n")), "y") {
+			args = append(args, "--tls")
+		}
+		fs := flag.NewFlagSet("kafka", flag.ContinueOnError)
+		var err error
+		if receiver, block, ev, err = parseKafkaArgs(fs, args); err != nil {
+			uiWarn(err.Error())
+			return "", "", nil, map[string]string{}, false
+		}
+		uiOK("Kafka configured.")
+
+	case "nats":
+		fmt.Printf("  %sNATS%s\n", colBold, colReset)
+		uiDimMsg("Reads JetStream from the monitoring port (start nats-server with -m 8222).")
+		ep := promptDefault("Monitoring endpoint", "http://localhost:8222")
+		fs := flag.NewFlagSet("nats", flag.ContinueOnError)
+		var err error
+		if receiver, block, err = parseNATSArgs(fs, []string{"--endpoint", ep}); err != nil {
+			uiWarn(err.Error())
+			return "", "", nil, ev, false
+		}
+		uiOK("NATS configured.")
+
 	case "docker":
 		receiver = dockerReceiverIDs
 		block = dockerReceiverBlocks()

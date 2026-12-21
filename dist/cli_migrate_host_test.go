@@ -73,7 +73,7 @@ func TestUpdateMovesHostMetricsToOTLP(t *testing.T) {
 		"\n" + hostmetricsBlock,
 		"\n  docker_state:\n    endpoint: unix:///var/run/docker.sock\n    collection_interval: 30s\n",
 		"    metrics/host:\n      receivers: [hostmetrics, docker_stats, docker_state]\n      processors: [memory_limiter, resourcedetection/host, batch]\n      exporters: [otlp_http/zharp, zharp]\n",
-		"    metrics:\n      receivers: [redis]\n      processors: [memory_limiter, resourcedetection, batch]\n      exporters: [zharp]\n",
+		"    metrics:\n      receivers: [redis, zharp_jobqueues]\n      processors: [memory_limiter, resourcedetection, batch]\n      exporters: [zharp]\n",
 	} {
 		if !strings.Contains(after, want) {
 			t.Errorf("missing %q in\n%s", want, after)

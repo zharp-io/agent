@@ -88,6 +88,14 @@ func cliAdd() {
 		item.Label = fmt.Sprintf("%s (%s)", item.Label, name)
 	}
 	markInventory(item)
+	if svcType == "redis" {
+		// Job queues kept in this Redis (BullMQ, Sidekiq, Celery, RQ) are read beside it.
+		if data, err := os.ReadFile(configFile); err == nil {
+			if next, _ := withJobQueues(string(data)); next != string(data) {
+				_ = os.WriteFile(configFile, []byte(next), 0o644)
+			}
+		}
+	}
 
 	uiInfo("Restarting service to apply changes...")
 	if err := svcRestart(); err != nil {
@@ -176,6 +184,41 @@ func parseAddArgs(svcType string, args []string) (receiver, block string, logSou
     endpoint: %s
     collection_interval: 30s
 `, id, *endpoint)
+		}
+
+	case "rabbitmq":
+		endpoint := fs.String("endpoint", "http://localhost:15672", "")
+		user := fs.String("user", "zharp_monitor", "")
+		pass := fs.String("password", "", "")
+		name := fs.String("name", "", "")
+		if e := fs.Parse(args); e != nil {
+			err = e
+			return
+		}
+		if *pass == "" {
+			err = fmt.Errorf("--password is required for rabbitmq")
+			return
+		}
+		if err = checkDatabaseName(*name); err != nil {
+			return
+		}
+		ep := *endpoint
+		if !strings.Contains(ep, "://") {
+			ep = "http://" + ep
+		}
+		id, env := namedIDs("rabbitmq", "RABBITMQ_PASSWORD", *name)
+		receiver = id
+		block = rabbitmqReceiverBlock(id, ep, *user, env)
+		envVars[env] = *pass
+
+	case "kafka":
+		if receiver, block, envVars, err = parseKafkaArgs(fs, args); err != nil {
+			return
+		}
+
+	case "nats":
+		if receiver, block, err = parseNATSArgs(fs, args); err != nil {
+			return
 		}
 
 	case "mongo":
@@ -652,6 +695,12 @@ func normalizeAddArg(arg string) string {
 		return "redis"
 	case "mongo", "mongodb":
 		return "mongo"
+	case "rabbitmq", "rabbit":
+		return "rabbitmq"
+	case "kafka":
+		return "kafka"
+	case "nats", "nats-server", "jetstream":
+		return "nats"
 	case "docker":
 		return "docker"
 	case "docker-logs", "docker_logs", "container-logs", "containers":
@@ -685,6 +734,9 @@ func printAddUsage() {
 	fmt.Println("    mysql     --host HOST --port PORT --user USER --password PASS [--name NAME]")
 	fmt.Println("    redis     --endpoint HOST:PORT [--password PASS] [--name NAME]")
 	fmt.Println("    mongo     --endpoint HOST:PORT --user USER --password PASS [--name NAME]")
+	fmt.Println("    rabbitmq  [--endpoint http://HOST:15672] [--user USER] --password PASS [--name NAME]")
+	fmt.Println("    kafka     [--brokers HOST:9092[,HOST:9092]] [--user U --password P [--mechanism PLAIN|SCRAM-SHA-256|SCRAM-SHA-512]] [--tls] [--name NAME]")
+	fmt.Println("    nats      [--endpoint http://HOST:8222] [--name NAME]   (the monitoring port: -m 8222)")
 	fmt.Println("    docker")
 	fmt.Println("    docker-logs   every container's output (opt one out with the label zharp.logs=false)")
 	fmt.Println("    journal       systemd services from the journal (Linux)")
@@ -702,7 +754,7 @@ func printAddUsage() {
 	fmt.Println()
 	fmt.Println("  Several databases of one engine:")
 	fmt.Println("    --name gives a database a name of its own, so a second (third, ...) PostgreSQL,")
-	fmt.Println("    MySQL, Redis or MongoDB server is reported separately. The first one needs no")
+	fmt.Println("    MySQL, Redis, MongoDB, RabbitMQ, Kafka or NATS server is reported separately. The first one needs no")
 	fmt.Println("    name; each further one needs a different name.")
 	fmt.Println()
 	fmt.Println("  Examples:")
@@ -725,6 +777,12 @@ func printAddTypeUsage(svcType string) {
 		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add redis --endpoint HOST:PORT [--password PASS] [--name NAME]")
 	case "mongo":
 		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add mongo --endpoint HOST:PORT --user USER --password PASS [--name NAME]")
+	case "rabbitmq":
+		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add rabbitmq [--endpoint http://HOST:15672] [--user zharp_monitor] --password PASS [--name NAME]")
+	case "kafka":
+		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add kafka [--brokers HOST:9092[,HOST:9092]] [--user U --password P [--mechanism PLAIN|SCRAM-SHA-256|SCRAM-SHA-512]] [--tls] [--name NAME]")
+	case "nats":
+		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add nats [--endpoint http://HOST:8222] [--name NAME]")
 	case "custom_log":
 		fmt.Fprintln(os.Stderr, "  Usage: zharp-collector add logs --path /path/to/file.log [--service myapp]")
 	}

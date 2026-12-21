@@ -18,7 +18,7 @@ import (
 // pipeline and setting must be one this build accepts.
 func validateConfig(t *testing.T, path string) {
 	t.Helper()
-	for _, env := range []string{"ZHARP_API_KEY", "PG_PASSWORD", "PG_PASSWORD_ORDERS", "MYSQL_PASSWORD", "MYSQL_PASSWORD_BILLING", "REDIS_PASSWORD_CACHE", "MONGO_PASSWORD_EVENTS"} {
+	for _, env := range []string{"ZHARP_API_KEY", "PG_PASSWORD", "PG_PASSWORD_ORDERS", "MYSQL_PASSWORD", "MYSQL_PASSWORD_BILLING", "REDIS_PASSWORD_CACHE", "MONGO_PASSWORD_EVENTS", "RABBITMQ_PASSWORD", "RABBITMQ_PASSWORD_EVENTS", "REDIS_PASSWORD", "KAFKA_PASSWORD", "KAFKA_PASSWORD_EVENTS"} {
 		t.Setenv(env, "secret")
 	}
 	col, err := otelcol.NewCollector(otelcol.CollectorSettings{

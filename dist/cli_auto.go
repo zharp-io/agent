@@ -99,6 +99,29 @@ func planAutomaticWith(detected []ServiceOption, appLogs bool) autoPlan {
 			p.inventory = append(p.inventory, InventoryItem{Type: s.Type, Label: "MySQL / MariaDB", Status: invNeedsSetup, Detail: "Needs a read-only monitoring user"})
 		case "mongo":
 			p.inventory = append(p.inventory, InventoryItem{Type: s.Type, Label: "MongoDB", Status: invNeedsSetup, Detail: "Needs a read-only monitoring user"})
+		case "rabbitmq":
+			// Reading queues needs a user tagged "monitoring"; the dashboard shows the steps.
+			if it, ok := rabbitmqInventory(rabbitmqProbeFn("localhost:15672", "localhost:5672")); ok {
+				p.inventory = append(p.inventory, it)
+			}
+		case "kafka":
+			// A PLAINTEXT listener on 9092 is read as it is; SASL, TLS or another port wait for
+			// `add kafka` with the address and login.
+			id, block, it := kafkaPlan(kafkaProbeFn("localhost:9092"))
+			if id != "" {
+				p.metricsReceivers = append(p.metricsReceivers, id)
+				p.receiverBlocks = append(p.receiverBlocks, block)
+			}
+			p.inventory = append(p.inventory, it)
+		case "nats":
+			// The monitoring port has no login: read it when it's on.
+			if id, block, it, ok := natsPlan(natsProbeFn("localhost:8222", "localhost:4222")); ok {
+				if id != "" {
+					p.metricsReceivers = append(p.metricsReceivers, id)
+					p.receiverBlocks = append(p.receiverBlocks, block)
+				}
+				p.inventory = append(p.inventory, it)
+			}
 		}
 	}
 	if syslogFound {
@@ -185,6 +208,9 @@ func mysqlReceiversNamed(host, port, user, name string) (receivers, block string
 %[7]s`, host, port, user, id, env, query, mysqlExtraQueries)
 	return id + ", " + query, block
 }
+
+// rabbitmqProbeFn is swapped in tests.
+var rabbitmqProbeFn = rabbitmqProbe
 
 type redisState int
 

@@ -17,6 +17,16 @@ receivers:
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/dockerstatsreceiver v0.154.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/postgresqlreceiver v0.154.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/redisreceiver v0.154.0
+  # RabbitMQ queues through the management API: messages ready and unacked, consumers, rates.
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/rabbitmqreceiver v0.154.0
+  # Job queues kept in Redis (BullMQ, Sidekiq, Celery, RQ): waiting, active, failed, oldest job.
+  - gomod: github.com/zharp-io/agent/jobqueuereceiver v0.0.1
+    path: ./jobqueuereceiver
+  # Kafka: consumer group lag per topic and partition, offsets, partitions, brokers.
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkametricsreceiver v0.154.0
+  # NATS JetStream through the monitoring port: pending, unacked and waiting per consumer.
+  - gomod: github.com/zharp-io/agent/natsreceiver v0.0.1
+    path: ./natsreceiver
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mongodbreceiver v0.154.0
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mysqlreceiver v0.154.0
   # Reads MySQL's max_connections, which mysqlreceiver doesn't report, so connection usage can be a percentage.

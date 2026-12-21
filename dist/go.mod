@@ -15,16 +15,20 @@ require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/fluentforwardreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/hostmetricsreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/journaldreceiver v0.154.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/kafkametricsreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mongodbreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/mysqlreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/postgresqlreceiver v0.154.0
+	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/rabbitmqreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/redisreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/sqlqueryreceiver v0.154.0
 	github.com/open-telemetry/opentelemetry-collector-contrib/receiver/statsdreceiver v0.154.0
-	github.com/zharp-io/agent/dockerlogsreceiver v0.0.1
 	github.com/zharp-io/agent/diskusagereceiver v0.0.1
-	github.com/zharp-io/agent/netusagereceiver v0.0.1
+	github.com/zharp-io/agent/dockerlogsreceiver v0.0.1
+	github.com/zharp-io/agent/jobqueuereceiver v0.0.1
 	github.com/zharp-io/agent/logrules v0.0.1
+	github.com/zharp-io/agent/natsreceiver v0.0.1
+	github.com/zharp-io/agent/netusagereceiver v0.0.1
 	github.com/zharp-io/agent/zharpexporter v0.0.1
 	go.opentelemetry.io/collector/component v1.60.0
 	go.opentelemetry.io/collector/confmap v1.60.0
@@ -49,8 +53,16 @@ require (
 )
 
 require (
+	github.com/aws/aws-msk-iam-sasl-signer-go v1.0.4 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/internal/kafka v0.154.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/kubelet v0.154.0 // indirect
 	github.com/open-telemetry/opentelemetry-collector-contrib/internal/sharedcomponent v0.154.0 // indirect
+	github.com/open-telemetry/opentelemetry-collector-contrib/pkg/kafka/configkafka v0.154.0 // indirect
+	github.com/twmb/franz-go v1.21.2 // indirect
+	github.com/twmb/franz-go/pkg/kadm v1.18.0 // indirect
+	github.com/twmb/franz-go/pkg/kmsg v1.13.1 // indirect
+	github.com/twmb/franz-go/pkg/sasl/kerberos v1.1.0 // indirect
+	github.com/twmb/franz-go/plugin/kzap v1.1.2 // indirect
 	go.opentelemetry.io/collector/config/configretry v1.60.0 // indirect
 	go.opentelemetry.io/collector/consumer/consumererror/xconsumererror v0.154.0 // indirect
 	go.opentelemetry.io/collector/exporter/exporterhelper v0.154.0 // indirect
@@ -368,7 +380,7 @@ require (
 	go.uber.org/atomic v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	go.yaml.in/yaml/v2 v2.4.4 // indirect
+	go.yaml.in/yaml/v2 v2.4.4
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
 	golang.org/x/crypto v0.52.0 // indirect
 	golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3 // indirect
@@ -412,6 +424,10 @@ replace github.com/zharp-io/agent/dockerlogsreceiver v0.0.1 => ../dockerlogsrece
 replace github.com/zharp-io/agent/diskusagereceiver v0.0.1 => ../diskusagereceiver
 
 replace github.com/zharp-io/agent/netusagereceiver v0.0.1 => ../netusagereceiver
+
+replace github.com/zharp-io/agent/jobqueuereceiver v0.0.1 => ../jobqueuereceiver
+
+replace github.com/zharp-io/agent/natsreceiver v0.0.1 => ../natsreceiver
 
 replace github.com/zharp-io/agent/zharplogsprocessor v0.0.1 => ../zharplogsprocessor
 

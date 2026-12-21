@@ -47,6 +47,9 @@ func allOptions(detected []ServiceOption) []ServiceOption {
 		{Label: "MySQL / MariaDB", Type: "mysql", Detail: "database metrics"},
 		{Label: "Redis", Type: "redis", Detail: "in-memory store metrics"},
 		{Label: "MongoDB", Type: "mongo", Detail: "database metrics"},
+		{Label: "RabbitMQ", Type: "rabbitmq", Detail: "queues: messages waiting, consumers, rates"},
+		{Label: "Kafka", Type: "kafka", Detail: "consumer group lag, topics, partitions"},
+		{Label: "NATS", Type: "nats", Detail: "JetStream: pending, unacked and waiting per consumer"},
 		{Label: "Docker", Type: "docker", Detail: "container metrics"},
 		{Label: "Docker container logs", Type: "docker_logs", Detail: "every container's output, by service"},
 	}
@@ -164,6 +167,22 @@ func detectLinux() []ServiceOption {
 		opts = append(opts, ServiceOption{Label: "MongoDB", Type: "mongo", Detail: "detected on localhost:27017", Detected: true})
 	}
 
+	// RabbitMQ
+	if svcActiveLinux("rabbitmq-server") || hasBin("rabbitmqctl") {
+		opts = append(opts, ServiceOption{Label: "RabbitMQ", Type: "rabbitmq", Detail: "detected on localhost:5672", Detected: true})
+	}
+
+	// Kafka: the Apache tarball under /opt/kafka, a distro or Confluent unit, or the scripts on PATH.
+	if svcActiveLinux("kafka") || svcActiveLinux("confluent-kafka") || svcActiveLinux("confluent-server") ||
+		hasBin("kafka-server-start.sh") || hasBin("kafka-server-start") || fileExists("/opt/kafka/bin/kafka-server-start.sh") {
+		opts = append(opts, ServiceOption{Label: "Kafka", Type: "kafka", Detail: "detected on localhost:9092", Detected: true})
+	}
+
+	// NATS
+	if svcActiveLinux("nats-server") || svcActiveLinux("nats") || hasBin("nats-server") {
+		opts = append(opts, ServiceOption{Label: "NATS", Type: "nats", Detail: "detected on localhost:4222", Detected: true})
+	}
+
 	// Docker
 	if cnt, ok := dockerInfo(); ok {
 		detail := "Docker available"
@@ -209,6 +228,21 @@ func detectDarwin() []ServiceOption {
 		opts = append(opts, ServiceOption{Label: "MongoDB", Type: "mongo", Detail: "detected on localhost:27017", Detected: true})
 	}
 
+	// RabbitMQ
+	if hasBin("rabbitmqctl") {
+		opts = append(opts, ServiceOption{Label: "RabbitMQ", Type: "rabbitmq", Detail: "detected on localhost:5672", Detected: true})
+	}
+
+	// Kafka (Homebrew installs kafka-server-start)
+	if hasBin("kafka-server-start") || hasBin("kafka-server-start.sh") {
+		opts = append(opts, ServiceOption{Label: "Kafka", Type: "kafka", Detail: "detected on localhost:9092", Detected: true})
+	}
+
+	// NATS
+	if hasBin("nats-server") {
+		opts = append(opts, ServiceOption{Label: "NATS", Type: "nats", Detail: "detected on localhost:4222", Detected: true})
+	}
+
 	// Docker
 	if cnt, ok := dockerInfo(); ok {
 		opts = append(opts, ServiceOption{Label: "Docker", Type: "docker", Detail: "Docker container metrics", Detected: true})
@@ -250,6 +284,21 @@ func detectWindows() []ServiceOption {
 	// MongoDB
 	if hasBin("mongosh") || hasBin("mongo") || winSvcRunning("MongoDB") {
 		opts = append(opts, ServiceOption{Label: "MongoDB", Type: "mongo", Detail: "detected on localhost:27017", Detected: true})
+	}
+
+	// RabbitMQ
+	if hasBin("rabbitmqctl") || winSvcRunning("RabbitMQ") {
+		opts = append(opts, ServiceOption{Label: "RabbitMQ", Type: "rabbitmq", Detail: "detected on localhost:5672", Detected: true})
+	}
+
+	// Kafka (run as a service by NSSM/WinSW under one of these names, or the scripts on PATH)
+	if winSvcRunning("kafka") || hasBin("kafka-server-start.bat") {
+		opts = append(opts, ServiceOption{Label: "Kafka", Type: "kafka", Detail: "detected on localhost:9092", Detected: true})
+	}
+
+	// NATS (nats-server --signal / the service it installs is "nats-server")
+	if winSvcRunning("nats-server") || hasBin("nats-server") {
+		opts = append(opts, ServiceOption{Label: "NATS", Type: "nats", Detail: "detected on localhost:4222", Detected: true})
 	}
 
 	// Docker

@@ -101,9 +101,12 @@ func runSetupWizard(cfgPath string) {
 			return svcOption{name: "MySQL / MariaDB", receiver: receivers, block: strings.TrimRight(block, "\n")}
 		}(),
 		{
-			name: "Redis", receiver: "redis",
+			name: "Redis", receiver: "redis, " + jobQueuesReceiver,
 			block: `
   redis:
+    endpoint: localhost:6379
+    collection_interval: 30s
+  ` + jobQueuesReceiver + `:
     endpoint: localhost:6379
     collection_interval: 30s`,
 		},
