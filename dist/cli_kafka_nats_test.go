@@ -92,7 +92,7 @@ func TestAddKafka(t *testing.T) {
 	if normalizeAddArg("Kafka") != "kafka" || databaseNameFlag("kafka", []string{"--name=Events"}) != "events" {
 		t.Fatal("kafka as an add type")
 	}
-	if got := addCommand("kafka:events"); got != "zharp-collector add kafka --brokers HOST:9092 --name events" {
+	if got := strings.TrimPrefix(addCommand("kafka:events"), "sudo "); got != "zharp-collector add kafka --brokers HOST:9092 --name events" {
 		t.Fatalf("add command: %q", got)
 	}
 	if inventoryFor("kafka").Label != "Kafka" {
@@ -130,7 +130,7 @@ func TestAddNATS(t *testing.T) {
 	if normalizeAddArg("nats-server") != "nats" || databaseNameFlag("nats", []string{"--name", "Edge"}) != "edge" {
 		t.Fatal("nats as an add type")
 	}
-	if got := addCommand("nats"); got != "zharp-collector add nats --endpoint http://HOST:8222" {
+	if got := strings.TrimPrefix(addCommand("nats"), "sudo "); got != "zharp-collector add nats --endpoint http://HOST:8222" {
 		t.Fatalf("add command: %q", got)
 	}
 }

@@ -768,6 +768,9 @@ func TestDockerConfigExamples(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		// The host metrics read the host through root_path, which only Linux supports.
 		content = regexp.MustCompile(`(?m)^ *root_path: /hostfs\n`).ReplaceAllString(content, "")
+	} else {
+		// The container mounts the host there; validating only needs a folder that exists.
+		content = strings.ReplaceAll(content, "root_path: /hostfs", "root_path: /")
 	}
 	writeAndValidate(t, content)
 

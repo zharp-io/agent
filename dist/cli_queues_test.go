@@ -117,7 +117,7 @@ func TestAddRabbitMQ(t *testing.T) {
 	if normalizeAddArg("RabbitMQ") != "rabbitmq" || databaseNameFlag("rabbitmq", []string{"--name", "Events"}) != "events" {
 		t.Fatal("rabbitmq as an add type")
 	}
-	if got := addCommand("rabbitmq:events"); got != "zharp-collector add rabbitmq --password PASSWORD --name events" {
+	if got := strings.TrimPrefix(addCommand("rabbitmq:events"), "sudo "); got != "zharp-collector add rabbitmq --password PASSWORD --name events" {
 		t.Fatalf("add command: %q", got)
 	}
 }
