@@ -593,7 +593,7 @@ func TestClusterCollectorDeployment(t *testing.T) {
 	if d.Spec.Selector.MatchLabels["app.kubernetes.io/name"] != "zharp-agent-cluster" || d.Spec.Template.Metadata.Labels["app.kubernetes.io/name"] != "zharp-agent-cluster" {
 		t.Errorf("labels %v", d.Spec.Template.Metadata.Labels)
 	}
-	if img := pod.Containers[0].Image; img != "ghcr.io/zharp-io/agent:1.14.0" {
+	if img := pod.Containers[0].Image; img != "ghcr.io/zharp-io/agent:latest" {
 		t.Errorf("image %s", img)
 	}
 

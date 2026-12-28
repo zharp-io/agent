@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/name: zharp-agent-cluster
     app.kubernetes.io/instance: zharp-agent
     app.kubernetes.io/component: cluster-collector
-    app.kubernetes.io/version: "1.14.0"
+    app.kubernetes.io/version: "latest"
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: zharp-agent-0.2.0
 data:
@@ -135,7 +135,7 @@ metadata:
     app.kubernetes.io/name: zharp-agent-cluster
     app.kubernetes.io/instance: zharp-agent
     app.kubernetes.io/component: cluster-collector
-    app.kubernetes.io/version: "1.14.0"
+    app.kubernetes.io/version: "latest"
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: zharp-agent-0.2.0
 spec:
@@ -156,7 +156,7 @@ spec:
         app.kubernetes.io/component: cluster-collector
       annotations:
         # Restart the collector when its config changes.
-        checksum/config: 7b1ada94d00e8b8e3196f36546b266109bf62eac5d5ddee278c49bb62fdf0ce2
+        checksum/config: 76d39b0b7f3c21805f0861510e0ee5bbaec2fa671747953a954cc8066ee592de
         # The node agents don't collect this pod's logs.
         zharp.io/logs: "false"
     spec:
@@ -171,7 +171,7 @@ spec:
         runAsGroup: 65532
       containers:
         - name: collector
-          image: "ghcr.io/zharp-io/agent:1.14.0"
+          image: "ghcr.io/zharp-io/agent:latest"
           imagePullPolicy: IfNotPresent
           args:
             - --config=/etc/zharp-agent/config.yaml
