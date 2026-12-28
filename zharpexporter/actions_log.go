@@ -2,7 +2,7 @@ package zharpexporter
 
 // The server owner's own record of actions: /var/log/zharp/actions.log (on Windows
 // %ProgramData%\Zharp\state\actions.log), one JSON line per event
-// (received, refused, result), appended and never rewritten. It is kept even when Zharp is
+// (received, accepted, refused, result; accepted only for runs a rule started), appended and never rewritten. It is kept even when Zharp is
 // unreachable. When it passes actionsLogMax it is renamed to actions.log.1 (replacing the one
 // before) and a new file starts, so it never holds more than about twice that.
 //
@@ -24,7 +24,7 @@ var actionsLogMax int64 = 10 << 20
 // actionsLogEntry is one line. Only the fields that apply are set.
 type actionsLogEntry struct {
 	At          string         `json:"at"`
-	Event       string         `json:"event"` // received | refused | result
+	Event       string         `json:"event"` // received | accepted | refused | result
 	RunID       int64          `json:"runId"`
 	RequestID   string         `json:"requestId,omitempty"`
 	Action      string         `json:"action,omitempty"`
@@ -33,10 +33,12 @@ type actionsLogEntry struct {
 	RequestedBy *signedPerson  `json:"requestedBy,omitempty"`
 	ApprovedBy  *signedPerson  `json:"approvedBy,omitempty"`
 	Approval    string         `json:"approval,omitempty"`
+	Rule        *signedRule    `json:"rule,omitempty"` // what let it start without a person
 	KeyID       string         `json:"keyId,omitempty"`
 	Status      string         `json:"status,omitempty"`
 	ExitCode    *int           `json:"exitCode,omitempty"`
 	Error       string         `json:"error,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
 	StartedAt   string         `json:"startedAt,omitempty"`
 	FinishedAt  string         `json:"finishedAt,omitempty"`
 	Output      string         `json:"output,omitempty"`

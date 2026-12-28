@@ -14,6 +14,9 @@
 # ZHARP_ACTIONS=1 (or --actions) also lets people run actions on this server from Zharp (restart
 # a container or a service, block IPs, isolate the server...): `zharp-collector actions enable` runs after
 # setup. Linux and macOS; off by default. Turn it off later: sudo zharp-collector actions disable
+# Every run then needs whatever approval its action has. Nothing runs without a person because of
+# this flag: that also takes an `unattended` entry in /etc/zharp/actions.yaml, written by hand on this
+# server (the file `actions enable` makes has an example), and an Owner or Admin's rule in Zharp.
 set -euo pipefail
 
 REPO="zharp-io/agent"

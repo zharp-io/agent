@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/name: zharp-agent-cluster
     app.kubernetes.io/instance: zharp-agent
     app.kubernetes.io/component: cluster-collector
-    app.kubernetes.io/version: "1.13.0"
+    app.kubernetes.io/version: "1.14.0"
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: zharp-agent-0.2.0
 data:
@@ -135,7 +135,7 @@ metadata:
     app.kubernetes.io/name: zharp-agent-cluster
     app.kubernetes.io/instance: zharp-agent
     app.kubernetes.io/component: cluster-collector
-    app.kubernetes.io/version: "1.13.0"
+    app.kubernetes.io/version: "1.14.0"
     app.kubernetes.io/managed-by: Helm
     helm.sh/chart: zharp-agent-0.2.0
 spec:
@@ -171,7 +171,7 @@ spec:
         runAsGroup: 65532
       containers:
         - name: collector
-          image: "ghcr.io/zharp-io/agent:1.13.0"
+          image: "ghcr.io/zharp-io/agent:1.14.0"
           imagePullPolicy: IfNotPresent
           args:
             - --config=/etc/zharp-agent/config.yaml

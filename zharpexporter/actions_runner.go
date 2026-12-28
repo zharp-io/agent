@@ -9,7 +9,8 @@ package zharpexporter
 // skew allowed the other way); its request id hasn't been seen (actions_state.go, kept across
 // restarts); it is for this server, workspace and host; the action exists; the target is the
 // action's and in scope (actions_verify.go); the parameters are exactly the action's and valid;
-// and the approval level is met. Every request is written to the local actions log
+// and the approval level is met, or, for a run a rule started, actions.yaml allows it and its limit
+// isn't reached (actions_unattended.go). Every request is written to the local actions log
 // (actions_log.go) when it arrives, and again when it is refused or finishes.
 
 import (
@@ -72,6 +73,8 @@ type actionResult struct {
 	LogLines   []string     `json:"logLines,omitempty"`
 	// Error is the one-line reason for refused and failed runs (ActionRun.error in Zharp).
 	Error string `json:"error,omitempty"`
+	// Reason is a code for why a run started by a rule was refused (actions_unattended.go).
+	Reason string `json:"reason,omitempty"`
 	// Metrics is CPU and memory before the action and once it settled (actions_metrics.go).
 	Metrics *runMetrics `json:"metrics,omitempty"`
 	// Signed is this result signed with the server's own key (actions_identity.go). Zharp reads
@@ -410,6 +413,9 @@ type checked struct {
 	params actionParams
 	req    signedRun
 	signed bool
+	// rule is what started the run without a person; reason is the code when it was refused.
+	rule   *signedRule
+	reason string
 }
 
 // check decides whether a run may go ahead, in the order the security model sets. A non-empty
@@ -479,6 +485,23 @@ func (a *actionRunner) check(r actionRun) (checked, string) {
 		return c, fmt.Sprintf("Not run: the request is for host %q, and this is %q", s.Hostname, a.hostname)
 	}
 
+	// Started by a rule instead of approved by a person: the rule is complete, and the action is one
+	// that may. actions.yaml is read again now, so an entry taken out counts at once.
+	byRule := s.Approval == approvalRule || hasRule(s.Rule)
+	if byRule {
+		rule, err := parseSignedRule(s, now)
+		c.rule = rule
+		if err != nil {
+			c.reason = reasonBadRule
+			return c, "Not run without asking: " + err.Error()
+		}
+		if !unattendedClass(s.Action) {
+			c.reason = reasonLocked
+			return c, fmt.Sprintf("Not run without asking: %s always needs a person's approval", shorten(s.Action))
+		}
+		a.reg.reread(now)
+	}
+
 	// The action exists.
 	def, ok := a.reg.lookup(s.Action)
 	if !ok {
@@ -510,7 +533,14 @@ func (a *actionRunner) check(r actionRun) (checked, string) {
 		}
 	}
 
-	// The approval level.
+	// The approval level, or what this server lets a rule do. Last: a rule run that passes is counted.
+	if byRule {
+		if reason, why := a.checkRule(def, p, s, c.rule, now); reason != "" {
+			c.reason = reason
+			return c, "Not run without asking: " + why
+		}
+		return c, ""
+	}
 	if err := checkApproval(def, s); err != nil {
 		return c, "Approval not met: " + err.Error()
 	}
@@ -533,6 +563,7 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 		s := c.req
 		entry.RequestID, entry.Action, entry.Params, entry.Approval = s.RequestID, s.Action, s.Params, s.Approval
 		entry.Target, entry.RequestedBy, entry.ApprovedBy = &s.Target, s.RequestedBy, s.ApprovedBy
+		entry.Rule = ruleForLog(s.Rule)
 	}
 	// CPU and memory before the action (set once it has passed its checks) and after it settled.
 	var metrics *runMetrics
@@ -566,11 +597,18 @@ func (a *actionRunner) execute(r actionRun) actionResult {
 	if refusal != "" {
 		step(start, "Refused: "+refusal)
 		a.logger.Info("action refused", zap.Int64("runId", r.RunID), zap.String("action", entry.Action), zap.String("reason", refusal))
+		res.Reason, entry.Reason = c.reason, c.reason
 		return finish("refused", refusal)
 	}
 	def, p := c.def, c.params
 	res.requestID = c.req.RequestID
 	a.logger.Info("running action", zap.Int64("runId", r.RunID), zap.String("action", def.ID))
+	if c.rule != nil {
+		// On the server's record before it starts: nobody here approved it.
+		e := entry
+		e.At, e.Event = stamp(a.now()), "accepted"
+		a.log.write(e)
+	}
 
 	if scope, name := metricsScope(def, p); scope != "" && a.metrics != nil {
 		mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)

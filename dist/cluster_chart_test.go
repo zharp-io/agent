@@ -279,7 +279,7 @@ func mergeValues(dst, src map[string]any) {
 }
 
 func (r *chartRenderer) render(values map[string]any, name string) (string, error) {
-	chart := map[string]any{"Name": "zharp-agent", "Version": "0.2.0", "AppVersion": "1.13.0"}
+	chart := map[string]any{"Name": "zharp-agent", "Version": "0.2.0", "AppVersion": "1.14.0"}
 	if data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml")); err == nil {
 		var c struct {
 			Name       string `yaml:"name"`
@@ -593,7 +593,7 @@ func TestClusterCollectorDeployment(t *testing.T) {
 	if d.Spec.Selector.MatchLabels["app.kubernetes.io/name"] != "zharp-agent-cluster" || d.Spec.Template.Metadata.Labels["app.kubernetes.io/name"] != "zharp-agent-cluster" {
 		t.Errorf("labels %v", d.Spec.Template.Metadata.Labels)
 	}
-	if img := pod.Containers[0].Image; img != "ghcr.io/zharp-io/agent:1.13.0" {
+	if img := pod.Containers[0].Image; img != "ghcr.io/zharp-io/agent:1.14.0" {
 		t.Errorf("image %s", img)
 	}
 

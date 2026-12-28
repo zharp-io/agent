@@ -20,6 +20,8 @@
 # Actions (restart a service or a container, block IPs, reboot... run from Zharp) are off until
 # someone allows them on this server: `zharp-collector actions enable` in PowerShell as
 # Administrator. Zharp's own install command (agent.ps1) runs it when $env:ZHARP_ACTIONS="1".
+# Nothing runs without a person because of that alone: it also takes an `unattended` entry in
+# %ProgramData%\Zharp\actions.yaml, written by hand here, and an Owner or Admin's rule in Zharp.
 
 #Requires -RunAsAdministrator
 $ErrorActionPreference = "Stop"

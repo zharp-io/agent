@@ -224,6 +224,35 @@ The `zharp` exporter carries only the collector's own logs and metrics (to `/age
 
 ---
 
+## Actions
+
+Off until someone with root turns them on (`sudo zharp-collector actions enable`; on Windows in an elevated PowerShell) and an Admin allows them in Zharp. People can then restart a container or a service, block IPs and so on from Zharp, plus the custom actions in `/etc/zharp/actions.yaml` (`%ProgramData%\Zharp\actions.yaml` on Windows). The agent checks every request itself and keeps its own record in `/var/log/zharp/actions.log`.
+
+### Letting one action run without asking
+
+From 1.14.0. Normally a run Zharp suggests waits for an Owner or Admin. A server can let a few run without waiting. Both sides have to agree: this file lists them, and an Owner or Admin turns a rule on in Zharp.
+
+```yaml
+# /etc/zharp/actions.yaml
+actions: []                      # custom actions, if you have any
+unattended:
+  - action: restart-container
+    targets: ["checkout-worker"]
+    max_per_hour: 1              # or max_per_day; with both, both hold
+```
+
+- **Which actions:** `restart-*`, `start-container`, `start-service` and `delete-pod`. This is fixed in the agent. Reboot, isolate, block IPs, stop, kill and scale to 0 always need a person, and so does a custom action with `approval: admins` or `second-person`, or one that takes values.
+- **Targets** are exact names: a container, a service, `<namespace>/<name>` for Kubernetes, or `server` for a custom action that acts on the server. No wildcards.
+- **Limits** are for the whole entry and counted by the agent, over the last 60 minutes or 24 hours. The count survives a restart. On Kubernetes each node's agent counts its own runs.
+- **Mistakes:** an entry with an unknown field, no limit or no target is left out, and Zharp shows why. The others still count.
+- **On Linux** the list counts only while root owns the file and nobody else can write to it (`sudo chown root:root`, `sudo chmod 644`).
+- **Update first.** Agents before 1.14.0 refuse these runs. They also don't know `unattended:` and ignore the whole file while it is there, custom actions included.
+- If the file is a plain list of actions (`- id: ...`), put that list under `actions:` before adding `unattended:`.
+
+Each of these runs is in `actions.log` with the rule's id and who set it, whether it ran or was refused.
+
+---
+
 ## Updating
 
 One command updates the collector and picks up whatever the new version can detect, without touching what is already set up:

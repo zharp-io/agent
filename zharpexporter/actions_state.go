@@ -8,7 +8,9 @@ package zharpexporter
 //               replayed after a restart is still refused (memory alone would reopen the window);
 //   workspaces  the workspace each API key belongs to, learned the first time Zharp says so; a
 //               poll that later claims another workspace for the same key is not believed;
-//   keys        signing keys rotated in (actions_signing.go), and retired ones.
+//   keys        signing keys rotated in (actions_signing.go), and retired ones;
+//   unattended  runs a rule started in the last day, counted against actions.yaml's limits
+//               (actions_unattended.go).
 //
 // The file is written with a temporary file and a rename. If it can't be written the agent keeps
 // going with what it has in memory and says so in its log.
@@ -17,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -44,6 +47,10 @@ type stateData struct {
 	Keys       []storedKey      `json:"keys"`
 	// Retired: key id → unix time from which it is no longer trusted.
 	Retired map[string]int64 `json:"retired"`
+	// Unattended are the runs counted against actions.yaml's `unattended` limits. CountsLostAt is
+	// when a state file was found that couldn't be read (Unix milliseconds): runs before it are unknown.
+	Unattended   []unattendedRun `json:"unattended,omitempty"`
+	CountsLostAt int64           `json:"countsLostAt,omitempty"`
 }
 
 type actionsState struct {
@@ -61,9 +68,15 @@ func newActionsState(file string, logger *zap.Logger) *actionsState {
 	if file == "" {
 		return st
 	}
-	if raw, err := os.ReadFile(file); err == nil {
+	raw, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		st.data.CountsLostAt = time.Now().UnixMilli()
+	}
+	if err == nil {
 		var d stateData
-		if json.Unmarshal(raw, &d) == nil {
+		if json.Unmarshal(raw, &d) != nil {
+			st.data.CountsLostAt = time.Now().UnixMilli()
+		} else {
 			if d.Seen != nil {
 				st.data.Seen = d.Seen
 			}
@@ -74,6 +87,7 @@ func newActionsState(file string, logger *zap.Logger) *actionsState {
 				st.data.Retired = d.Retired
 			}
 			st.data.Keys = d.Keys
+			st.data.Unattended, st.data.CountsLostAt = d.Unattended, d.CountsLostAt
 		}
 	}
 	return st
@@ -131,11 +145,16 @@ func (st *actionsState) saveLocked() {
 	if st.file == "" {
 		return
 	}
+	_ = st.write(false)
+}
+
+// write saves the state; flush also waits until it is on the disk. The caller holds st.mu.
+func (st *actionsState) write(flush bool) error {
 	raw, err := json.Marshal(st.data)
 	if err == nil {
 		tmp := st.file + ".new"
 		if err = os.MkdirAll(filepath.Dir(st.file), 0o750); err == nil {
-			if err = os.WriteFile(tmp, raw, 0o600); err == nil {
+			if err = writeStateFile(tmp, raw, flush); err == nil {
 				err = os.Rename(tmp, st.file)
 			}
 		}
@@ -146,4 +165,23 @@ func (st *actionsState) saveLocked() {
 	} else if err == nil {
 		st.warnedErr = false
 	}
+	return err
+}
+
+func writeStateFile(path string, raw []byte, flush bool) error {
+	if !flush {
+		return os.WriteFile(path, raw, 0o600)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(raw)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

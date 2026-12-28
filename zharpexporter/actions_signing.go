@@ -59,7 +59,7 @@ type signedEnvelope struct {
 type signedPerson struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
-	Role string `json:"role"` // owner | admin | member | viewer
+	Role string `json:"role"` // owner | admin | member | viewer | ai
 }
 
 type signedTarget struct {
@@ -85,6 +85,9 @@ type signedRun struct {
 	RequestedBy *signedPerson  `json:"requestedBy"`
 	ApprovedBy  *signedPerson  `json:"approvedBy"`
 	Approval    string         `json:"approval"`
+	// Rule is set, with approval "rule" and no approver, when a rule started the run
+	// (actions_unattended.go). Read on its own, strictly.
+	Rule json.RawMessage `json:"rule,omitempty"`
 }
 
 // keyRotation is a key-rotation message's payload.

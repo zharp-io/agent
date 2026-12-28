@@ -250,14 +250,23 @@ const (
 )
 
 // parseActionsYAML reads actions.yaml: a list of actions, or a mapping with `actions:` (and
-// optionally `enabled: false`, which offers none). Bad entries are skipped and described in the
+// optionally `enabled: false`, which offers none, and `unattended:`). Bad entries are skipped and described in the
 // returned errors; the rest are usable. An empty file (or one with only comments) is no actions.
 func parseActionsYAML(data []byte) ([]actionDef, []string) {
+	defs, errs, _ := parseActionsFile(data)
+	return defs, errs
+}
+
+// parseActionsFile is parseActionsYAML with the `unattended` list a mapping may also hold
+// (actions_unattended.go). A file that can't be read as a whole allows nothing unattended.
+func parseActionsFile(data []byte) ([]actionDef, []string, unattendedList) {
+	var none unattendedList
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, []string{"actions.yaml: " + err.Error()}
+		return nil, []string{"actions.yaml: " + err.Error()}, none
 	}
 	var entries []customAction
+	var unattended *yaml.Node
 	if len(doc.Content) > 0 {
 		root := doc.Content[0]
 		var err error
@@ -266,8 +275,12 @@ func parseActionsYAML(data []byte) ([]actionDef, []string) {
 			err = root.Decode(&entries)
 		case yaml.MappingNode:
 			for i := 0; i < len(root.Content); i += 2 {
-				if k := root.Content[i].Value; k != "enabled" && k != "actions" {
-					return nil, []string{fmt.Sprintf("actions.yaml: must be a list of actions, or actions: with a list (%q is not a setting)", k)}
+				switch k := root.Content[i].Value; k {
+				case "enabled", "actions":
+				case "unattended":
+					unattended = root.Content[i+1]
+				default:
+					return nil, []string{fmt.Sprintf("actions.yaml: must be a list of actions, or actions: with a list (%q is not a setting)", k)}, none
 				}
 			}
 			var wrapped struct {
@@ -276,7 +289,7 @@ func parseActionsYAML(data []byte) ([]actionDef, []string) {
 			}
 			err = root.Decode(&wrapped)
 			if wrapped.Enabled != nil && !*wrapped.Enabled {
-				return nil, nil
+				return nil, nil, none
 			}
 			entries = wrapped.Actions
 		default:
@@ -285,7 +298,7 @@ func parseActionsYAML(data []byte) ([]actionDef, []string) {
 			}
 		}
 		if err != nil {
-			return nil, []string{"actions.yaml: " + err.Error()}
+			return nil, []string{"actions.yaml: " + err.Error()}, none
 		}
 	}
 	builtin := map[string]bool{}
@@ -314,7 +327,7 @@ func parseActionsYAML(data []byte) ([]actionDef, []string) {
 		seen[def.ID] = true
 		out = append(out, def)
 	}
-	return out, errs
+	return out, errs, parseUnattended(unattended, out)
 }
 
 func validateCustom(e customAction) (actionDef, error) {
@@ -498,6 +511,9 @@ type actionsBlock struct {
 	Services []serviceInfo `json:"services,omitempty"`
 	// Workloads are the Kubernetes deployments the Kubernetes actions can act on (actions_workloads.go).
 	Workloads []workloadInfo `json:"workloads,omitempty"`
+	// Unattended is what may run without a person here, and actions.yaml's fingerprint
+	// (actions_unattended.go).
+	Unattended unattendedBlock `json:"unattended"`
 }
 
 // actionRegistry is the built-ins plus actions.yaml, and the optional actions-targets list,
@@ -513,6 +529,9 @@ type actionRegistry struct {
 	// scope is actions-targets' patterns; scoped says the file exists (no file: every target).
 	scope  []string
 	scoped bool
+	// unattended is actions.yaml's list of what may run without a person; sha its fingerprint.
+	unattended unattendedList
+	sha        string
 }
 
 func newActionRegistry(file string) *actionRegistry {
@@ -534,6 +553,14 @@ func (r *actionRegistry) targets() ([]string, bool) {
 	return append([]string(nil), r.scope...), r.scoped
 }
 
+// reread reads actions.yaml now, however recently it was read.
+func (r *actionRegistry) reread(now time.Time) {
+	r.mu.Lock()
+	r.readAt = time.Time{}
+	r.mu.Unlock()
+	r.reload(now)
+}
+
 // reload re-reads actions.yaml when a minute has passed since the last read.
 func (r *actionRegistry) reload(now time.Time) {
 	r.mu.Lock()
@@ -542,6 +569,8 @@ func (r *actionRegistry) reload(now time.Time) {
 		return
 	}
 	r.readAt = now
+	// What may run without a person never outlives the file that says so.
+	r.unattended, r.sha = unattendedList{}, ""
 	data, err := os.ReadFile(r.file)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -550,13 +579,22 @@ func (r *actionRegistry) reload(now time.Time) {
 		// Unreadable: keep the last good list rather than dropping actions people rely on.
 		r.errMsg = "actions.yaml: " + err.Error()
 	default:
+		r.sha = fileSha256(data)
 		if err := actionsFileTrusted(r.file); err != nil {
 			// Someone other than the server's administrators could have written it: offer none of it.
 			r.custom, r.errMsg = nil, "actions.yaml: "+err.Error()
 			break
 		}
-		defs, errs := parseActionsYAML(data)
-		r.custom, r.errMsg = defs, strings.Join(errs, "; ")
+		defs, errs, unattended := parseActionsFile(data)
+		if len(unattended.entries) > 0 {
+			if err := unattendedFileTrusted(r.file); err != nil {
+				unattended = unattended.distrust(err)
+			}
+		}
+		for _, i := range unattended.invalid {
+			errs = append(errs, i.String())
+		}
+		r.custom, r.errMsg, r.unattended = defs, strings.Join(errs, "; "), unattended
 	}
 	scope, err := os.ReadFile(r.scopeFile)
 	switch {
@@ -609,7 +647,7 @@ func (r *actionRegistry) lookup(id string) (actionDef, bool) {
 // block is the advertised state. Disabled agents still say which file they would read, but
 // list nothing.
 func (r *actionRegistry) block(enabled bool) actionsBlock {
-	b := actionsBlock{Enabled: enabled, Version: AgentVersion, File: r.file, List: []actionDef{}}
+	b := actionsBlock{Enabled: enabled, Version: AgentVersion, File: r.file, List: []actionDef{}, Unattended: newUnattendedBlock(unattendedList{}, "")}
 	if !enabled {
 		return b
 	}
@@ -624,6 +662,7 @@ func (r *actionRegistry) block(enabled bool) actionsBlock {
 		b.Error = &msg
 	}
 	b.List = append(append(b.List, builtinActions...), r.custom...)
+	b.Unattended = newUnattendedBlock(r.unattended, r.sha)
 	return b
 }
 
@@ -634,17 +673,29 @@ const ActionsYAMLExample = `# Custom actions people can run on this server from 
 # on spaces). A {name} placeholder is filled with a value someone picks in Zharp, only if it is
 # declared under params and the value passes its type or list; never through a shell.
 #
-# - id: restart-worker               # ^[a-z0-9][a-z0-9-]{1,62}$
-#   label: Restart queue worker
-#   run: ["/usr/bin/systemctl", "restart", "worker@{instance}"]
-#   params:
-#     instance: { type: enum, values: ["1", "2", "3"] }   # enum | string (pattern:) | int (min:, max:)
-#   run_as: root                     # zharp-actions (default, no privileges) | zharp (the agent's
-#                                    # user, has Docker) | root | another account on this server
-#   timeout: 60s                     # at most 10m
-#   approval: none                   # none | admins | second-person
-#   target: server                   # server | container:<name> (which row menu shows it)
-#   icon: list-restart               # optional lucide icon name
+# actions:
+#   - id: restart-worker               # ^[a-z0-9][a-z0-9-]{1,62}$
+#     label: Restart queue worker
+#     run: ["/usr/bin/systemctl", "restart", "worker@{instance}"]
+#     params:
+#       instance: { type: enum, values: ["1", "2", "3"] }   # enum | string (pattern:) | int (min:, max:)
+#     run_as: root                     # zharp-actions (default, no privileges) | zharp (the agent's
+#                                      # user, has Docker) | root | another account on this server
+#     timeout: 60s                     # at most 10m
+#     approval: none                   # none | admins | second-person
+#     target: server                   # server | container:<name> (which row menu shows it)
+#     icon: list-restart               # optional lucide icon name
+#
+# What Zharp may run here WITHOUT a person approving it. Off unless listed, and an Owner or Admin
+# also has to turn it on in Zharp. Only restart-*, start-container, start-service and delete-pod
+# can be listed. Name every target exactly (no wildcards) and give a limit; an entry with a
+# mistake is left out. Update every agent that reads this file first: agents before 1.14 don't
+# know "unattended" and then ignore the whole file.
+#
+# unattended:
+#   - action: restart-container
+#     targets: ["checkout-worker"]
+#     max_per_hour: 1                  # and/or max_per_day
 `
 
 // ActionsYAMLExampleWindows is the Windows counterpart (%ProgramData%\Zharp\actions.yaml).
@@ -658,15 +709,27 @@ const ActionsYAMLExampleWindows = `# Custom actions people can run on this serve
 # and the value passes its type or list. Inside a PowerShell -Command, keep string patterns to
 # plain characters: PowerShell reads the value as part of its script.
 #
-# - id: restart-app-pool             # ^[a-z0-9][a-z0-9-]{1,62}$
-#   label: Recycle app pool
-#   run: ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Restart-WebAppPool -Name {pool}"]
-#   params:
-#     pool: { type: enum, values: ["Default", "Api"] }   # enum | string (pattern:) | int (min:, max:)
-#   timeout: 60s                     # at most 10m
-#   approval: none                   # none | admins | second-person
-#   target: server                   # server | container:<name> (which row menu shows it)
-#   icon: list-restart               # optional lucide icon name
+# actions:
+#   - id: restart-app-pool             # ^[a-z0-9][a-z0-9-]{1,62}$
+#     label: Recycle app pool
+#     run: ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Restart-WebAppPool -Name {pool}"]
+#     params:
+#       pool: { type: enum, values: ["Default", "Api"] }   # enum | string (pattern:) | int (min:, max:)
+#     timeout: 60s                     # at most 10m
+#     approval: none                   # none | admins | second-person
+#     target: server                   # server | container:<name> (which row menu shows it)
+#     icon: list-restart               # optional lucide icon name
+#
+# What Zharp may run here WITHOUT a person approving it. Off unless listed, and an Owner or Admin
+# also has to turn it on in Zharp. Only restart-*, start-container, start-service and delete-pod
+# can be listed. Name every target exactly (no wildcards) and give a limit; an entry with a
+# mistake is left out. Update every agent that reads this file first: agents before 1.14 don't
+# know "unattended" and then ignore the whole file.
+#
+# unattended:
+#   - action: restart-service
+#     targets: ["W3SVC"]
+#     max_per_hour: 1                  # and/or max_per_day
 `
 
 // ActionsYAMLExampleMac is the macOS counterpart (/etc/zharp/actions.yaml, owned by root).
@@ -678,17 +741,29 @@ const ActionsYAMLExampleMac = `# Custom actions people can run on this Mac from 
 # a value someone picks in Zharp, only if it is declared under params and the value passes its
 # type or list; never through a shell. A run that times out is ended with everything it started.
 #
-# - id: restart-worker               # ^[a-z0-9][a-z0-9-]{1,62}$
-#   label: Restart queue worker
-#   run: ["/bin/launchctl", "kickstart", "-k", "system/com.example.worker{instance}"]
-#   params:
-#     instance: { type: enum, values: ["1", "2", "3"] }   # enum | string (pattern:) | int (min:, max:)
-#   run_as: root                     # zharp-actions (default, no privileges) | root | another
-#                                    # account on this Mac
-#   timeout: 60s                     # at most 10m
-#   approval: none                   # none | admins | second-person
-#   target: server                   # server | container:<name> (which row menu shows it)
-#   icon: list-restart               # optional lucide icon name
+# actions:
+#   - id: restart-worker               # ^[a-z0-9][a-z0-9-]{1,62}$
+#     label: Restart queue worker
+#     run: ["/bin/launchctl", "kickstart", "-k", "system/com.example.worker{instance}"]
+#     params:
+#       instance: { type: enum, values: ["1", "2", "3"] }   # enum | string (pattern:) | int (min:, max:)
+#     run_as: root                     # zharp-actions (default, no privileges) | root | another
+#                                      # account on this Mac
+#     timeout: 60s                     # at most 10m
+#     approval: none                   # none | admins | second-person
+#     target: server                   # server | container:<name> (which row menu shows it)
+#     icon: list-restart               # optional lucide icon name
+#
+# What Zharp may run here WITHOUT a person approving it. Off unless listed, and an Owner or Admin
+# also has to turn it on in Zharp. Only restart-*, start-container, start-service and delete-pod
+# can be listed. Name every target exactly (no wildcards) and give a limit; an entry with a
+# mistake is left out. Update every agent that reads this file first: agents before 1.14 don't
+# know "unattended" and then ignore the whole file.
+#
+# unattended:
+#   - action: restart-service
+#     targets: ["com.example.worker"]
+#     max_per_hour: 1                  # and/or max_per_day
 `
 
 // checkWindowsProgram: on Windows a custom action's program is an .exe given by its full path, or
